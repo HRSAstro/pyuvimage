@@ -435,7 +435,9 @@ def run(
             Matters where emission reaches the outer PB: an apparent-sky prior
             reads the PB's dimming as faint emission and smooths it away. The
             products are unchanged in kind (`model` apparent, `model_pbcor`
-            true). See `envelope.PrimaryBeamPrior`.
+            true); the mesh values are the true sky. The PB is autoarray's
+            (`Interferometer(primary_beam=...)`, applied per image pixel:
+            F = M^T P W~ P M, D = M^T P d~); sparse inversion only.
         streaming: read the visibilities once, in chunks, and hold nothing
             per visibility: the w-tilde kernel, the dirty images and the
             chi^2 constants are accumulated in one pass (and cached), and the
@@ -657,6 +659,10 @@ def run(
     # memory report, the guards, fit_parameters.json -- sees the concrete
     # choice rather than re-deriving it or recording "auto". The noise is the
     # post-recentring one, which is what the w-tilde kernel would be built on.
+    if pb_in_model and inversion == "auto":
+        # the PB enters through the sparse operator (`fitting.attach_primary_beam`)
+        logger.info("--pb-in-model: using the sparse (w-tilde) inversion")
+        inversion = "sparse"
     inversion = fitting.resolve_inversion(
         inversion, n_vis=uvd.n_samples, point_sources=point_sources,
     )
@@ -894,6 +900,10 @@ def run(
             envelope, geometry, uvd.central_frequency, dish, pb_factor,
             uvd.meta.get("image_centre_offset_arcsec"),
         )
+        if inversion != "sparse":
+            raise NotImplementedError(
+                "--pb-in-model needs the sparse (w-tilde) inversion (--inversion sparse)")
+        fitting.attach_primary_beam(mfs_dataset, envelope["primary_beam"])
     allowed = None
     if irregular:
         allowed = _load_emission_mask(emission_mask, geometry, uvd.meta)
@@ -1394,6 +1404,7 @@ def run_streamed(
             dish_diameter or header.meta.get("dish_diameter_m"), pb_factor,
             header.meta.get("image_centre_offset_arcsec"),
         )
+        fitting.attach_primary_beam(stub, envelope["primary_beam"])
 
     allowed = None
     if irregular:
@@ -1990,8 +2001,10 @@ def _announce_centre(centre) -> None:
 
 
 def _pb_prior_envelope(envelope, geometry, frequency, dish, pb_factor, offset):
-    """``envelope`` plus the primary beam (``"primary_beam"``), which puts the
-    source prior on the true sky (`fitting.make_regularization`).
+    """``envelope`` plus the primary beam (``"primary_beam"``) for
+    `--pb-in-model`: what `fitting.attach_primary_beam` needs to put autoarray's
+    Gaussian PB (`aa.primary_beam_gaussian_from`) on the dataset, so the mesh
+    is the true sky.
 
     One PB, at the central frequency, for every fit of the run: a cube's
     channels share the MFS prior, and across a 2 GHz band at 230 GHz the PB
@@ -2009,13 +2022,15 @@ def _pb_prior_envelope(envelope, geometry, frequency, dish, pb_factor, offset):
     half = 0.5 * geometry.fov_arcsec
     corners = np.array([[sy * half, sx * half] for sy in (-1, 1) for sx in (-1, 1)])
     r2 = np.sum((corners - np.array(centre)) ** 2, axis=1)
-    edge = float(np.exp(-0.5 * r2.max() / (fwhm / envelope_mod.SIGMA_TO_FWHM) ** 2))
+    edge = float(np.exp(-4.0 * np.log(2.0) * r2.max() / fwhm ** 2))
     logger.info(
-        "primary beam in the model: the source prior acts on the true sky "
-        "(PB FWHM %.3g arcsec; %.2g at the field's farthest corner; floor %.2g)",
-        fwhm, edge, fitting.PB_PRIOR_FLOOR,
+        "primary beam in the model: the data see P x (true sky), so the mesh is "
+        "the true sky (PB FWHM %.3g arcsec; %.2g at the field's farthest corner)",
+        fwhm, edge,
     )
-    return {**(envelope or {}), "primary_beam": {"fwhm": fwhm, "centre": centre}}
+    return {**(envelope or {}), "primary_beam": {
+        "fwhm": fwhm, "centre": centre, "frequency_hz": float(frequency),
+        "dish_diameter_m": float(dish), "pb_factor": float(pb_factor)}}
 
 
 def _recentre(uvd, image_centre, fov: float, dish_diameter, transformer="auto"):

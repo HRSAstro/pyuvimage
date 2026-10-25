@@ -2081,28 +2081,13 @@ def make_regularization(
     their covariance from the mesh coordinates themselves, which are in the
     image plane's angular units.
 
-    ``envelope["primary_beam"]``, when present, is ``{"fwhm", "centre"}`` of
-    the primary beam [arcsec]: the prior is then placed on the true sky rather
-    than the apparent one (`envelope.PrimaryBeamPrior`, which is the PB folded
-    into F).
+    ``envelope["primary_beam"]`` (`--pb-in-model`) does not change the prior:
+    the PB enters the response through the dataset (`attach_primary_beam`,
+    called by `fit_at`), so this prior acts on the true sky.
     """
     env = dict(envelope or {})
-    pb = env.pop("primary_beam", None)
-    if pb is None:
-        return _base_regularization(kind, coefficient, scale, nu, envelope)
-    from .envelope import PrimaryBeamPrior
-
-    return PrimaryBeamPrior(
-        _base_regularization(kind, coefficient, scale, nu, env),
-        fwhm=pb["fwhm"], centre=pb.get("centre", (0.0, 0.0)),
-        floor=float(pb.get("floor", PB_PRIOR_FLOOR)),
-    )
-
-
-#: below this primary-beam response the true-sky prior stops growing (see
-#: `envelope.PrimaryBeamPrior`); CASA blanks pbcor images at 0.2, pyuvimage's
-#: products at `primary_beam.DEFAULT_PB_CUTOFF` = 0.1
-PB_PRIOR_FLOOR = 0.1
+    env.pop("primary_beam", None)          # enters through the dataset (`fit_at`)
+    return _base_regularization(kind, coefficient, scale, nu, env or envelope)
 
 
 def _base_regularization(
@@ -2214,6 +2199,7 @@ def fit_at(
     envelope: dict | None = None,
     adapt_image=None,
 ) -> ag.FitInterferometer:
+    attach_primary_beam(dataset, (envelope or {}).get("primary_beam"))
     galaxy = galaxy_for(mesh_shape, reg_kind, coefficient, reg_scale, nu, envelope)
     settings = ag.Settings(use_positive_only_solver=positive_only)
     kwargs = {}
@@ -2314,17 +2300,76 @@ def sparse_mapping(mapper) -> "sp.csr_matrix":
 _SPARSE_MAPPING_ATTR = "_pyuvimage_sparse_mapping"
 
 
-def mesh_mapping(obj):
+_BEAMED_MAPPING_ATTR = "_pyuvimage_sparse_mapping_beamed"
+
+
+def mesh_mapping(obj, primary_beam=None):
     """`obj`'s mapping matrix: sparse (and cached on it) for a mesh mapper,
-    the dense array for anything else (a linear function list)."""
+    the dense array for anything else (a linear function list).
+
+    With ``primary_beam`` (the PB on the slim image grid, `--pb-in-model`)
+    it is P M: the mesh is then the true sky and P M s the apparent image the
+    data see -- the response autoarray's sparse inversion builds F and D from
+    when the dataset's sparse operator carries the PB
+    (`primary_beam_slim_of`).
+    """
+    if primary_beam is not None and hasattr(obj, "pix_indexes_for_sub_slim_index"):
+        hit = obj.__dict__.get(_BEAMED_MAPPING_ATTR)
+        if hit is not None and hit[0] is primary_beam:
+            return hit[1]
+        import scipy.sparse as sp
+
+        Mb = (sp.diags(np.asarray(primary_beam, dtype=float)) @ mesh_mapping(obj)).tocsr()
+        obj.__dict__[_BEAMED_MAPPING_ATTR] = (primary_beam, Mb)
+        return Mb
     cached = obj.__dict__.get(_SPARSE_MAPPING_ATTR)
     if cached is not None:
         return cached
     if not hasattr(obj, "pix_indexes_for_sub_slim_index"):
-        return np.asarray(obj.mapping_matrix)
+        M = np.asarray(obj.mapping_matrix)
+        return M if primary_beam is None else M * np.asarray(primary_beam)[:, None]
     M = sparse_mapping(obj)
     obj.__dict__[_SPARSE_MAPPING_ATTR] = M
     return M
+
+
+def primary_beam_slim_of(dataset):
+    """The PB the dataset's sparse operator carries (`--pb-in-model`), on the
+    slim image grid, or None."""
+    op = getattr(dataset, "sparse_operator", None)
+    pb = getattr(op, "primary_beam_slim", None)
+    return None if pb is None else np.asarray(pb)
+
+
+def attach_primary_beam(dataset, spec: dict | None):
+    """Put the PB (``spec``: `api._pb_in_model_spec`) on the dataset's sparse
+    operator, as autoarray's `Interferometer(primary_beam=...)` does: its
+    sparse inversion then builds F = M^T P W~ P M and D = M^T P d~, so the mesh
+    is the true sky. Only the operator carries it -- not the transformer -- so
+    pyuvimage's model images stay apparent (P M s, `mesh_mapping`) and every
+    product, residual and point component is unchanged in meaning.
+    """
+    if not spec:
+        return dataset
+    op = getattr(dataset, "sparse_operator", None)
+    if op is None:
+        raise NotImplementedError(
+            "--pb-in-model needs the sparse (w-tilde) inversion; the dense "
+            "inversion's transformer does not carry the primary beam here")
+    if getattr(op, "primary_beam_slim", None) is not None:
+        return dataset
+    import dataclasses
+
+    import autoarray as aa
+
+    mask = dataset.real_space_mask
+    pb = aa.primary_beam_gaussian_from(
+        mask=mask, frequency_hz=float(spec["frequency_hz"]),
+        dish_diameter_m=float(spec["dish_diameter_m"]),
+        pb_factor=float(spec["pb_factor"]), centre=tuple(spec["centre"]))
+    dataset.sparse_operator = dataclasses.replace(
+        op, primary_beam_slim=np.asarray(pb.slim.array, dtype=np.float64))
+    return dataset
 
 
 def diag_quadratic(M, C: np.ndarray) -> np.ndarray:
@@ -2767,8 +2812,10 @@ class LinearSystem:
     # ------------------------------------------------------------------
     @property
     def mapping_matrix(self) -> np.ndarray:
-        """Mesh -> image-pixel mapping, [n_image_pixels, n_mesh] (sparse)."""
-        return mesh_mapping(self.linear_obj)
+        """Mesh -> image-pixel mapping, [n_image_pixels, n_mesh] (sparse); P M
+        with the primary beam in the model, so images are apparent."""
+        ds = self.dataset if self.dataset is not None else getattr(self.inversion, "dataset", None)
+        return mesh_mapping(self.linear_obj, primary_beam_slim_of(ds))
 
     @property
     def operated_mapping_matrix(self):
@@ -3886,6 +3933,12 @@ class SingleFit:
         """F, D and the constants this fit was solved on (see `LinearSystem`)."""
         return system_for(self.fit)
 
+    @property
+    def _primary_beam(self):
+        """The PB on the slim image grid when it is in the model, else None:
+        the mesh is then the true sky and P M s the (apparent) model image."""
+        return primary_beam_slim_of(self.fit.dataset)
+
     @functools.cached_property
     def reconstruction(self) -> np.ndarray:
         """The mesh solution, [Jy / image pixel], as the inversion solved it."""
@@ -3927,7 +3980,7 @@ class SingleFit:
         inv = self.fit.inversion
         slim = None
         for obj, values in inv.reconstruction_dict.items():
-            contrib = mesh_mapping(obj) @ np.asarray(values)
+            contrib = mesh_mapping(obj, self._primary_beam) @ np.asarray(values)
             slim = contrib if slim is None else slim + contrib
         return np.asarray(
             ag.Array2D(
@@ -4021,7 +4074,7 @@ class SingleFit:
         """sqrt(diag(M C M^T)) on the image grid, for a parameter covariance."""
         var = None
         for obj, _ in self.fit.inversion.reconstruction_dict.items():
-            M = mesh_mapping(obj)
+            M = mesh_mapping(obj, self._primary_beam)
             sl = self._parameter_slice(obj)
             block = cov[sl, :][:, sl]
             contrib = diag_quadratic(M, block)
@@ -4059,7 +4112,7 @@ class SingleFit:
         mask = self.fit.dataset.real_space_mask
         shape = tuple(int(n) for n in self.geometry.shape_native)
         unmasked = np.flatnonzero(~np.asarray(mask).astype(bool).ravel())
-        objs = [(mesh_mapping(obj), self._parameter_slice(obj))
+        objs = [(mesh_mapping(obj, self._primary_beam), self._parameter_slice(obj))
                 for obj, _ in self.fit.inversion.reconstruction_dict.items()]
         n_mesh = sum(sl.stop - sl.start for _, sl in objs)
         var = np.zeros(shape)
@@ -4143,7 +4196,7 @@ class SingleFit:
         inv = self.fit.inversion
         slim = None
         for obj, _ in inv.reconstruction_dict.items():
-            M = mesh_mapping(obj)
+            M = mesh_mapping(obj, self._primary_beam)
             sl = self._parameter_slice(obj)
             contrib = M @ values[sl]
             slim = contrib if slim is None else slim + contrib
@@ -4327,7 +4380,7 @@ class SingleFit:
         blocks = []
         for obj, _ in self.fit.inversion.reconstruction_dict.items():
             sl = self._parameter_slice(obj)
-            M = sp.csr_matrix(mesh_mapping(obj))
+            M = sp.csr_matrix(mesh_mapping(obj, self._primary_beam))
             pad = sp.csr_matrix((M.shape[0], n_params))
             blocks.append(sp.hstack([pad[:, :sl.start], M, pad[:, sl.stop:]]))
         mapping = blocks[0]
@@ -4385,7 +4438,7 @@ class SingleFit:
         cov = self.posterior_covariance if cov is None else np.asarray(cov)
         var = 0.0
         for obj, _ in self.fit.inversion.reconstruction_dict.items():
-            M = mesh_mapping(obj)
+            M = mesh_mapping(obj, self._primary_beam)
             sl = self._parameter_slice(obj)
             v = M.T @ w                      # aperture weights in mesh space
             var += float(v @ cov[sl, :][:, sl] @ v)

@@ -128,10 +128,8 @@ def stage_solve(m: int) -> dict:
 
     # matrix-free: operators, SPDE prior, CG, evidence
     def setup():
-        data = matfree.DataOperator(terms, matfree.sparse_mapping(mapper),
-                                    ~np.asarray(mask.native, bool))
-        order, shp, pix = matfree.mesh_grid_order(np.asarray(mapper.source_plane_mesh_grid.array))
-        prior = matfree.SparseMaternPrior(order, shp, pix, SCALE)
+        data = matfree.DataOperator(terms, matfree.sparse_mapping(mapper), mask)
+        prior = matfree.SparseMaternPrior(mapper, SCALE)
         return data, prior, matfree.MatrixFreeSystem(data, prior)
     (data, prior, mfs), row["t_build_mf"] = timed(setup)
     sol, row["t_solve_mf"] = timed(lambda: mfs.solve(LAM))

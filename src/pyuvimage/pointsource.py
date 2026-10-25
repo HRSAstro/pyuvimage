@@ -234,10 +234,11 @@ class SparseMesh:
                 "the sparse bordered system expects exactly one mapper in the "
                 f"inversion, found {len(mappers)}"
             )
-        from .fitting import mesh_mapping
+        from .fitting import mesh_mapping, primary_beam_slim_of
 
-        # sparse (image slim x mesh): the dense one is n_image x n_mesh
-        self.mapping_matrix = mesh_mapping(mappers[0])
+        # sparse (image slim x mesh): the dense one is n_image x n_mesh; P M
+        # with the primary beam in the model (the mesh is then the true sky)
+        self.mapping_matrix = mesh_mapping(mappers[0], primary_beam_slim_of(dataset))
         self.transformer = dataset.transformer
         self.mask = self.transformer.grid.mask
         self.n_vis = int(np.asarray(dataset.data).shape[0])
@@ -1544,9 +1545,10 @@ class PointAugmentedFit:
 
         for obj, _ in self._sf.fit.inversion.reconstruction_dict.items():
             if type(obj).__name__ == "Mapper":
-                from .fitting import mesh_mapping
+                from .fitting import mesh_mapping, primary_beam_slim_of
 
-                slim = mesh_mapping(obj) @ np.asarray(mesh_values)
+                slim = mesh_mapping(obj, primary_beam_slim_of(self._sf.fit.dataset)) \
+                    @ np.asarray(mesh_values)
                 return np.asarray(
                     ag.Array2D(
                         values=slim, mask=self._sf.fit.dataset.real_space_mask

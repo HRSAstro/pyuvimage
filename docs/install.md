@@ -3,7 +3,7 @@
 [← back to the README](../README.md)
 
 ```bash
-pip install -e .            # core (numpy backend; numba and autoarray >= 2026.10.18.1, see below)
+pip install -e .            # core (numpy backend; numba and autoarray >= 2026.10.23.1, see below)
 pip install -e ".[ms]"      # + python-casacore, to read measurement sets
 pip install -e ".[jax]"     # + JAX/nufftax
 ```
@@ -25,7 +25,7 @@ decorator is a no-op and the kernels run as pure Python — 9 s of a 44 s cold
 solve when profiled. pyuvimage warns at the start of a run if numba is
 missing; `pip install numba` is the whole fix.
 
-**autoarray 2026.10.18.1** is the minimum. 2026.10.2.1 brought the solver
+**autoarray 2026.10.23.1** is the minimum. 2026.10.23.1 adds the matrix-free utilities (`inversion_interferometer_matrix_free_util`, `aa.reg.MaternSparse`) and the dataset primary beam that the matrix-free path and `--pb-in-model` now use. 2026.10.2.1 brought the solver
 rewrite below and autoarray's own streaming accumulation
 (`sparse_terms_from_chunks` / `Interferometer.from_stream`), which the
 streamed path uses: on ALMaQUEST CO(1-0) it matched pyuvimage's own
@@ -39,7 +39,7 @@ previous version of these instructions asked for) reports version
 upgrade leaves it in place. Replace it explicitly:
 
 ```bash
-pip install --force-reinstall --no-deps "autoarray>=2026.10.18.1" "autogalaxy>=2026.10.18.1"
+pip install --force-reinstall --no-deps "autoarray>=2026.10.23.1" "autogalaxy>=2026.10.23.1"
 python -c "import inspect; from autoarray.inversion.inversion.interferometer import inversion_interferometer_util as u; print('oversample' in inspect.signature(u.sparse_terms_from_chunks).parameters)"   # True
 ```
 

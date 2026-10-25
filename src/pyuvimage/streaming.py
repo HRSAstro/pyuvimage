@@ -90,7 +90,7 @@ def nufftax_available() -> bool:
 #: the autoarray release whose `sparse_terms_from_chunks` the fast path
 #: needs: streaming (2026.10.2.1, PyAutoLabs discussion #13) plus
 #: `pool_noise_map` and the `oversample` fine grids for point components
-AUTOARRAY_STREAMING_RELEASE = "2026.10.18.1"
+AUTOARRAY_STREAMING_RELEASE = "2026.10.23.1"
 
 
 def autoarray_streaming():

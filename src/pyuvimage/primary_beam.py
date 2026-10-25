@@ -21,8 +21,14 @@ DEFAULT_PB_CUTOFF = 0.1
 def pb_fwhm_arcsec(
     frequency_hz: float, dish_diameter_m: float, pb_factor: float = DEFAULT_PB_FACTOR
 ) -> float:
-    lam = C_M_S / frequency_hz
-    return pb_factor * lam / dish_diameter_m * RAD_TO_ARCSEC
+    """FWHM = pb_factor lambda / D [arcsec]: autoarray's
+    `primary_beam_fwhm_arcsec_from`."""
+    from autoarray.dataset.interferometer.primary_beam import (
+        primary_beam_fwhm_arcsec_from,
+    )
+
+    return primary_beam_fwhm_arcsec_from(float(frequency_hz), float(dish_diameter_m),
+                                         float(pb_factor))
 
 
 def primary_beam_map(

@@ -22,11 +22,8 @@ def small():
     stub = stm.stub_dataset_from_terms(terms, geom, mask)
     fit = fitting.fit_at(stub, geom.mesh_shape, "constant", 1.0, positive_only=False)
     mapper = fit.inversion.linear_obj_list[0]
-    data = matfree.DataOperator(terms, matfree.sparse_mapping(mapper),
-                                ~np.asarray(mask.native, bool))
-    order, shape, pix = matfree.mesh_grid_order(np.asarray(mapper.source_plane_mesh_grid.array))
+    data = matfree.DataOperator(terms, matfree.sparse_mapping(mapper), mask)
     return dict(uvd=uvd, geom=geom, terms=terms, fit=fit, mapper=mapper, data=data,
-                order=order, shape=shape, pix=pix,
                 F=np.asarray(fitting.system_for(fit).F), D=np.asarray(fitting.system_for(fit).D))
 
 
@@ -50,20 +47,20 @@ def test_spde_prior_has_unit_variance_and_matern_shape(small):
     correlation c(r) = kappa r K1(kappa r) away from the edges."""
     from scipy.special import kv
 
-    prior = matfree.SparseMaternPrior(small["order"], small["shape"], small["pix"], 0.3)
+    prior = matfree.SparseMaternPrior(small["mapper"], 0.3)
     C = np.linalg.inv(prior.Qw.toarray())
-    my, mx = small["shape"]
-    centre = int(np.flatnonzero(prior.order == (my // 2) * mx + mx // 2)[0])
+    my, mx = prior.mesh_shape                    # mesh pixels in row-major order
+    centre = (my // 2) * mx + mx // 2
     assert C[centre, centre] == pytest.approx(1.0, rel=1e-8)
     kappa = np.sqrt(2.0) / 0.3
     for d in (1, 2, 3):
-        j = int(np.flatnonzero(prior.order == (my // 2) * mx + mx // 2 + d)[0])
-        r = d * small["pix"]
+        j = centre + d
+        r = d * prior.pixel_scales[1]
         # the discrete operator approximates the continuum kernel to ~10%
         assert C[centre, j] == pytest.approx(kappa * r * kv(1, kappa * r), rel=0.15)
     # and the weighted form is W K W
     w = np.linspace(0.1, 1.0, prior.n)
-    pw = matfree.SparseMaternPrior(small["order"], small["shape"], small["pix"], 0.3, weights=w)
+    pw = matfree.SparseMaternPrior(small["mapper"], 0.3, weights=w)
     np.testing.assert_allclose(np.linalg.inv(pw.Qw.toarray()), w[:, None] * C * w[None, :],
                                rtol=1e-6, atol=1e-10)
     assert pw.log_det_Cinv == pytest.approx(np.linalg.slogdet(pw.Qw.toarray())[1], rel=1e-8)
@@ -76,7 +73,7 @@ def test_preconditioned_cg_and_evidence_match_dense(small, weighted):
     if weighted:
         rng = np.random.default_rng(3)
         w = 0.01 + 0.99 * rng.random(F.shape[0])
-    prior = matfree.SparseMaternPrior(small["order"], small["shape"], small["pix"], 0.3, weights=w)
+    prior = matfree.SparseMaternPrior(small["mapper"], 0.3, weights=w)
     system = matfree.MatrixFreeSystem(data, prior)
     for lam in (1e7, 1e9):
         sol = system.solve(lam)
@@ -93,7 +90,7 @@ def test_preconditioned_cg_and_evidence_match_dense(small, weighted):
 
 @pytest.mark.parametrize("weighted", [False, True])
 def test_the_positive_solve_is_the_nnls_solution(small, weighted):
-    """Projected Newton against the exact non-negative least squares
+    """The interior point against the exact non-negative least squares
     solution of the same quadratic (A = L L^T: min |L^T s - L^-1 D|^2)."""
     from scipy.optimize import nnls
 
@@ -101,7 +98,7 @@ def test_the_positive_solve_is_the_nnls_solution(small, weighted):
     w = None
     if weighted:
         w = 0.01 + 0.99 * np.random.default_rng(3).random(F.shape[0])
-    prior = matfree.SparseMaternPrior(small["order"], small["shape"], small["pix"], 0.3, weights=w)
+    prior = matfree.SparseMaternPrior(small["mapper"], 0.3, weights=w)
     system = matfree.MatrixFreeSystem(data, prior)
     for lam in (1e5, 1e7, 1e9):
         A = F + lam * prior.Qw.toarray()
@@ -146,52 +143,34 @@ def test_run_takes_the_matrix_free_path_above_the_switch(small, tmp_path, monkey
                 streaming=True, point_sources=True, write=False)
 
 
-@pytest.mark.parametrize("kind", ["density", "radial"])
-def test_fourier_preconditioners_agree_with_the_sparse_one(small, kind):
-    """The uv-density preconditioners change the route, not the answer;
-    weighted priors keep the sparse P, which follows the weights."""
-    data = small["data"]
-    plain = matfree.SparseMaternPrior(small["order"], small["shape"], small["pix"], 0.3)
-    w = 0.01 + 0.99 * np.random.default_rng(4).random(data.n_mesh)
-    weighted = matfree.SparseMaternPrior(small["order"], small["shape"], small["pix"], 0.3,
-                                         weights=w)
-    assert matfree.MatrixFreeSystem(data, plain).preconditioner == "density"
-    assert matfree.MatrixFreeSystem(data, weighted).preconditioner == "sparse"
-    radial = matfree.MatrixFreeSystem(data, plain, preconditioner=kind)
-    sparse = matfree.MatrixFreeSystem(data, plain, preconditioner="sparse")
-    for lam in (1e7, 1e9):
-        a, b = radial.solve(lam), sparse.solve(lam)
-        np.testing.assert_allclose(a.s, b.s, rtol=0, atol=1e-4 * np.abs(b.s).max())   # CG tolerance
-    # the measured density is non-negative and the prior symbol matches C^-1
-    rho, q = radial._spectra()
-    assert (rho >= 0).all()
-    my, mx = small["shape"]
-    e = np.zeros((my, mx)); e[my // 2, mx // 2] = 1.0
-    col = radial._to_grid(plain.Qw @ radial._from_grid(e))
-    stencil = np.zeros(q.shape)
-    for dy in range(-2, 3):
-        for dx in range(-2, 3):
-            stencil[dy, dx] = col[my // 2 + dy, mx // 2 + dx]
-    np.testing.assert_allclose(np.real(np.fft.fft2(stencil)), q, rtol=1e-10, atol=1e-10 * q.max())
-
-
-def test_pb_in_model_reaches_the_matrix_free_prior(small, tmp_path, monkeypatch):
-    """--pb-in-model puts the prior on the true sky: on this path, prior
-    weights times the PB. It used to be dropped silently."""
+def test_pb_in_model_reaches_the_matrix_free_path(small, monkeypatch):
+    """--pb-in-model on this path: the response is P M (the mesh is the true
+    sky), as autoarray's sparse inversion builds it from a dataset's PB."""
     from pyuvimage import api
 
     monkeypatch.setattr(matfree, "MATRIX_FREE_MIN_MESH_PIXELS", 100)
-    seen = []
-    orig = matfree.SparseMaternPrior.__init__
+    seen = {}
+    orig = matfree.DataOperator.__init__
 
-    def spy(self, order, mesh_shape, pixel_scale, scale, weights=None):
-        seen.append(None if weights is None else np.asarray(weights).copy())
-        orig(self, order, mesh_shape, pixel_scale, scale, weights=weights)
+    def spy(self, terms, M, mask):
+        seen["M"] = M.copy()
+        orig(self, terms, M, mask)
 
-    monkeypatch.setattr(matfree.SparseMaternPrior, "__init__", spy)
-    api.run(small["uvd"], fov=3.0, mesh_shape=(16, 16), out=tmp_path / "pb", reg="matern",
-            streaming=True, pb_correction=False, pb_in_model=True, dish_diameter=12.0,
-            write=False)
-    assert seen and all(w is not None for w in seen)
-    w = seen[-1]
-    assert w.max() == pytest.approx(1.0, abs=0.01) and w.min() < w.max()
+    monkeypatch.setattr(matfree.DataOperator, "__init__", spy)
+    attach = fitting.attach_primary_beam
+
+    def spy_attach(ds, spec):
+        out = attach(ds, spec)
+        seen["pb"] = fitting.primary_beam_slim_of(ds)
+        return out
+
+    monkeypatch.setattr(fitting, "attach_primary_beam", spy_attach)
+    res = api.run(small["uvd"], fov=3.0, mesh_shape=(16, 16), reg="matern", streaming=True,
+                  pb_correction=False, pb_in_model=True, dish_diameter=150.0, write=False)
+    pb = seen["pb"]
+    assert pb is not None and pb.min() < 0.5
+    # every image pixel's interpolation weights sum to 1, so P M's rows sum to P
+    rows = np.asarray(seen["M"].sum(axis=1)).ravel()
+    inside = rows > 0
+    np.testing.assert_allclose(rows[inside], pb[inside], rtol=1e-10)
+    assert np.isfinite(res.products[0].model_image).all()

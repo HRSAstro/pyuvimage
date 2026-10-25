@@ -13,45 +13,26 @@ and the non-negative solver refactorises many times per solve. On NGC 4274
 non-negative solve alone extrapolated to days on 2 cores. The matrix-free fit
 of the same data takes **78 s on 2 cores with a 0.9 GB peak**.
 
-**How.**
+**How.** The algebra is autoarray's (≥ 2026.10.23.1,
+`inversion_interferometer_matrix_free_util` and `aa.reg.MaternSparse`, built
+from this path's original implementation, PyAutoArray #638); pyuvimage adds
+the strength search, the criteria and the products.
 
 | piece | dense path | matrix-free path |
 |---|---|---|
-| data term F s | F = Mᵀ W̃ M formed | Mᵀ W̃ (M s): the w-tilde convolution, one FFT pair on the padded image grid; M the mapper's sparse interpolation matrix |
-| prior | Matérn ν = 1.5, C⁻¹ dense | Matérn ν = 1 in its sparse-precision (SPDE) form, C⁻¹ = W⁻¹ c L² W⁻¹, L = κ² − ∇² (Lindgren et al. 2011) |
-| solve | Cholesky / NNLS | conjugate gradients; preconditioner below |
+| data term F s | F = Mᵀ W̃ M formed | Mᵀ W̃ (M s): the w-tilde convolution, one FFT pair on the padded image grid; M the mapper's sparse interpolation matrix (`MatrixFreeDataOperator`) |
+| prior | Matérn ν = 1.5, C⁻¹ dense | Matérn ν = 1 in its sparse-precision (SPDE) form, C⁻¹ = W⁻¹ c L² W⁻¹, L = κ² − ∇² (Lindgren et al. 2011; `MaternSparse`) |
+| solve | Cholesky / NNLS | conjugate gradients, preconditioned by P below (`reconstruction_via_pcg_from`) |
 | ln det H | Cholesky | exact, from the sparse factor of L |
-| ln det(F + H) | Cholesky | ln det P exactly + ln det(P⁻¹A) by stochastic Lanczos quadrature (10 fixed probes, ≤40 steps) |
-| criteria | all | `structure`, `discrepancy`, `evidence`; the adaptive prior's two passes as on the dense path |
+| ln det(F + H) | Cholesky | ln det P exactly + ln det(P⁻¹A) by stochastic Lanczos quadrature (10 fixed probes, ≤40 steps; `log_det_curvature_reg_via_slq_from`) |
 
-**The preconditioner.** Two, chosen by the prior:
-
-- *Unweighted prior* (plain Matérn, exponential, the adaptive prior's first
-  pass): the **uv weight density**. On the mesh, F is nearly a convolution by
-  the dirty beam, so in Fourier space it multiplies by the gridded uv weight
-  density ρ(k); the SPDE precision is a convolution too. ρ is measured once
-  (the beam at every lag, two matrix-vector products), smoothed by one uv
-  cell, and (ρ + λ q)⁻¹ is applied by FFT. No factorisation is needed.
-- *Weighted prior* (the adaptive second pass, the envelope): Powell et al.'s
-  sparse **P = κ₀ MᵀM + λC⁻¹** (W̃ replaced by its peak κ₀), factorised once
-  per λ. It follows the per-pixel weights exactly, which a Fourier
-  preconditioner cannot: with adaptive weights it needs ~3× fewer
-  iterations.
-
-Measured (iterations per solve):
-
-| case | sparse P | uv density | ring average ("radial") |
-|---|---|---|---|
-| mock, 96², λ = 1e8 / 1e9 | 790 / 310 | 572 / 200 | 572 / 214 |
-| NGC 4274, 192², λ = 1e10 / 1e11 | 185 / 62 | 275 / 60 | 502 / 99 |
-| NGC 4274, whole fit | 78 s | 79 s | 90 s |
-
-The density preconditioner is also ~2× cheaper per iteration. The ring
-average (density by baseline length alone) loses on NGC 4274 because its
-coverage is elongated, not round; a Gaussian radial model does worse still.
-`matfree.UNWEIGHTED_PRECONDITIONER` selects `"density"` (default),
-`"radial"` or `"sparse"`. The evidence always uses the sparse P, whose
-determinant is exact.
+**The preconditioner** is Powell et al.'s sparse **P = κ₀ MᵀM + λC⁻¹** (W̃
+replaced by its peak κ₀), factorised once per λ. It follows per-pixel prior
+weights (adaptive, envelope) exactly. pyuvimage used to precondition
+unweighted priors with the gridded uv weight density instead (cheaper per
+iteration); that one failed to converge on a 48² mock at a weak prior (2%
+error after 5000 iterations, against 1e-5 with P), and was dropped with the
+move to autoarray's solver.
 
 **What sets the cost.** The iterations depend on how strong the chosen prior
 is relative to the data: roughly λ^-0.4 at fixed data. A bright,
@@ -106,17 +87,25 @@ report is 1–20% off; the Lanczos correction removes most of that.
   the chosen strength. The adaptive prior's first pass is non-negative too.
 
 Measured on the real datasets (`scripts/bench_real_solvers.py`, streamed
-MFS, default adaptive prior, 2 cores, the visibility pass cached):
+MFS, default adaptive prior, 2 cores, the visibility pass cached). The
+matrix-free columns are autoarray's solvers (2026.10.23.1); in brackets,
+pyuvimage's own before the switch, which gave the same λ, χ², structure
+ratio and flux to every printed digit:
 
 | dataset | mesh | w-tilde, positive | matrix-free, positive | matrix-free, unconstrained | positive models, rms diff at the beam |
 |---|---|---|---|---|---|
-| PJ0116 | 50² | 34 s, 1.07 GB | 5.1 s, 0.37 GB | 4.0 s | 0.7% |
-| PJ1446 | 40² | 15 s, 0.65 GB | 6.6 s, 0.38 GB | 2.2 s | 0.6% |
-| Ruby | 36² | 9.3 s, 0.57 GB | 6.5 s, 0.37 GB | 2.1 s | 0.2% |
-| 9io9 | 58² | 77 s, 1.46 GB | 15 s, 0.39 GB | 4.4 s | 0.4% |
-| REBELS-25 | 54² | 69 s, 1.21 GB | 7.0 s, 0.37 GB | 40 s | 3.0% |
-| NGC 4274 | 64² | 429 s, 2.00 GB | 49 s, 0.40 GB | 12 s | 5.1% |
-| NGC 4274 | 192² | — | 266 s, 0.80 GB | 60 s | — |
+| PJ0116 | 50² | 34 s, 1.07 GB | 6.1 s (5.1 s) | 3.8 s (4.0 s) | 0.7% |
+| PJ1446 | 40² | 15 s, 0.65 GB | 7.5 s (6.6 s) | 2.2 s (2.2 s) | 0.6% |
+| Ruby | 36² | 9.3 s, 0.57 GB | 8.4 s (6.5 s) | 2.1 s (2.1 s) | 0.2% |
+| 9io9 | 58² | 77 s, 1.46 GB | 22 s (15 s) | 3.8 s (4.4 s) | 0.4% |
+| REBELS-25 | 54² | 69 s, 1.21 GB | 10 s (7.0 s) | 35 s (40 s) | 3.0% |
+| NGC 4274 | 64² | 429 s, 2.00 GB | 65 s (49 s) | 8.1 s (12 s) | 5.1% |
+| NGC 4274 | 192² | — | 486 s (266 s), 0.63 GB | 96 s (60 s) | — |
+
+autoarray's interior point starts cold at every strength (pyuvimage's was
+warm-started from the previous strength's solution during the search), and
+at 192² its P costs more per iteration than the uv-density preconditioner
+did, hence the slower positive fits there.
 
 Positivity costs the matrix-free fit 1.3–4.4× (REBELS-25, where CG is slow
 at its very strong prior, is faster with it), against ~2–6× on the w-tilde
