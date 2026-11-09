@@ -73,7 +73,7 @@ def large_aperture(truth_smoothed, beam_px):
     return binary_dilation(core, structure=np.hypot(yy, xx) <= beam_px)
 
 
-def fit_all(seeds):
+def fit_all(seeds, gallery_only=False):
     from pyuvimage import api
     from pyuvimage import beam as beam_mod
     from pyuvimage import fitting
@@ -81,7 +81,9 @@ def fit_all(seeds):
     CACHE.mkdir(parents=True, exist_ok=True)
     records, gallery = [], None
     for label, sigma in mn.NOISE.items():
-        for seed in seeds:
+        if gallery_only and label != "high S/N":
+            continue
+        for seed in (seeds[:1] if gallery_only else seeds):
             uvd, truth, parts, geom = mn.make_mock(seed, sigma)
             uv, d, n = uvd.flattened()
             ds = fitting.make_dataset(uv, d, n, geom)
@@ -133,7 +135,8 @@ def fit_all(seeds):
             if gallery is None and label == "high S/N":
                 gallery = {"truth": truth, "fits": fits_here,
                            "pixel_scale": geom.pixel_scale}
-    (CACHE / "records.json").write_text(json.dumps(records, indent=2))
+    if not gallery_only:
+        (CACHE / "records.json").write_text(json.dumps(records, indent=2))
     with open(CACHE / "gallery.pkl", "wb") as f:
         pickle.dump(gallery, f)
     return records, gallery
@@ -218,6 +221,74 @@ def plot_gallery(gallery):
         print("wrote", p)
 
 
+def plot_gallery_horizontal(gallery):
+    """`plot_gallery` laid out across the page: one column per prior, the
+    model above its residual, with the true sky and dirty image first."""
+    import matplotlib.pyplot as plt
+    import matplotlib.text as mtext
+    from pyuvimage.products import to_fits_orientation
+
+    fs.use_paper_style()
+    pix = gallery["pixel_scale"]
+    truth_sb = to_fits_orientation(gallery["truth"]) / pix**2
+    fits_ = gallery["fits"]
+    first = fits_[PRIORS[0][0]]
+    beam, rms, dirty = first[4], float(first[5]), to_fits_orientation(first[6])
+    ext = fs.sky_extent(truth_sb.shape[0], pix)
+    beam_area = beam.beam_area_pixels(1.0)
+    models_sb = {reg: to_fits_orientation(fits_[reg][0]) / pix**2 for reg, _, _ in PRIORS}
+    vmax_i = max(float(truth_sb.max()), *[float(m.max()) for m in models_sb.values()])
+    norm_i = fs.asinh_norm(vmax_i, linear_width=2.0 * rms / beam_area)
+    rmax = max(float(np.max(np.abs(fits_[reg][1]))) for reg, _, _ in PRIORS)
+    norm_r = fs.symmetric_norm(2.0 * np.ceil(rmax / 2.0))
+
+    n_c = len(PRIORS) + 1
+    width = fs.TWO_COLUMN
+    panel = (0.915 - 0.06) / n_c * width            # panel side [inch]
+    height = 2 * panel + 1.05
+    fig = plt.figure(figsize=(width, height))
+    top = 1 - 0.32 / height
+    bottom = 0.55 / height
+    gs = fig.add_gridspec(2, n_c, left=0.06, right=0.915, top=top, bottom=bottom,
+                          wspace=0.04, hspace=0.04)
+    ax_t, ax_d = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[1, 0])
+    fs.show_image(ax_t, truth_sb, ext, norm=norm_i)
+    im_d = fs.show_image(ax_d, dirty / rms, ext, cmap=fs.INTENSITY_CMAP)
+    ax_t.set_title("true sky", pad=2.5, color=fs.INK)
+    fs.panel_label(ax_d, "dirty image", loc="upper left", size=5.6)
+    fs.add_beam(ax_d, beam, ext)
+    fs.panel_label(ax_d, f"peak {np.nanmax(dirty) / rms:.0f}$\\sigma$", loc="lower right",
+                   size=5.6)
+    ax_t.set_ylabel("model", color=fs.INK, fontsize=7.5, labelpad=3)
+    fs.sky_axes(ax_d, ext, ticks=(-2.0, 0.0, 2.0))
+    ax_d.set_ylabel("residual\n" + ax_d.get_ylabel(), color=fs.INK, fontsize=7.5, labelpad=3)
+    for col, (reg, name, _) in enumerate(PRIORS, start=1):
+        m, r, chi2n, coeff = fits_[reg][:4]
+        ax_m, ax_r = fig.add_subplot(gs[0, col]), fig.add_subplot(gs[1, col])
+        im_i = fs.show_image(ax_m, models_sb[reg], ext, norm=norm_i)
+        im_r = fs.show_image(ax_r, to_fits_orientation(r), ext, cmap=fs.RESIDUAL_CMAP,
+                             norm=norm_r)
+        fs.add_beam(ax_m, beam, ext)
+        ax_m.set_title(name, pad=2.5, color=fs.INK)
+        fs.panel_label(ax_m, f"$\\lambda$ = {coeff:.2g}", loc="upper right", size=5.4)
+        fs.panel_label(ax_r, f"$\\chi^2/N$ {chi2n:.3f}", loc="upper right", color=fs.INK,
+                       size=5.6)
+        fs.panel_label(ax_r, f"peak {np.max(np.abs(r)):.1f}$\\sigma$", loc="lower right",
+                       color=fs.INK, size=5.6)
+    cb = fs.colorbar(fig, im_i, ax_m, "Jy arcsec$^{-2}$", pad=0.04, width=0.009)
+    cb.set_ticks([0.0, 1e-3, 1e-2, 1e-1])
+    fs.colorbar(fig, im_r, ax_r, "residual [$\\sigma$]", pad=0.04, width=0.009)
+    titles = [ax.title for ax in fig.axes]
+    fig.canvas.draw()
+    for t in fig.findobj(mtext.Text):
+        if t.get_text():
+            t.set_fontsize(t.get_fontsize() + TEXT_BUMP_PT)
+    for t in titles:                      # six across: the bumped titles collide
+        t.set_fontsize(7.5)
+    for p in fs.save(fig, f"priors_mock{TAG}_gallery_horizontal"):
+        print("wrote", p)
+
+
 def plot_metrics(records):
     import matplotlib.pyplot as plt
 
@@ -262,6 +333,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
     ap.add_argument("--plot", action="store_true", help="re-plot from the cache")
+    ap.add_argument("--gallery-only", action="store_true",
+                    help="fit only the gallery's realisation (high S/N, first seed) and "
+                         "plot the galleries; records and metrics are left as they are")
     ap.add_argument("--mesh-type", default="rectangular", choices=["rectangular", "hilbert"])
     ap.add_argument("--mesh-points", type=int, default=None,
                     help="Hilbert mesh points (default: a quarter of the rectangle's)")
@@ -272,6 +346,15 @@ def main(argv=None):
         TAG = "_hilbert" + (f"{MESH_POINTS}" if MESH_POINTS else "")
         CACHE = CACHE.with_name(CACHE.name + TAG)
     logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdout)
+    if a.gallery_only:
+        if a.plot:
+            with open(CACHE / "gallery.pkl", "rb") as f:
+                gallery = pickle.load(f)
+        else:
+            _, gallery = fit_all(a.seeds, gallery_only=True)
+        plot_gallery(gallery)
+        plot_gallery_horizontal(gallery)
+        return
     if a.plot:
         records = json.loads((CACHE / "records.json").read_text())
         with open(CACHE / "gallery.pkl", "rb") as f:
@@ -282,6 +365,7 @@ def main(argv=None):
     Path("figures").mkdir(exist_ok=True)
     Path(f"figures/priors_mock{TAG}.json").write_text(json.dumps(records, indent=2))
     plot_gallery(gallery)
+    plot_gallery_horizontal(gallery)
     plot_metrics(records)
 
 
