@@ -315,9 +315,11 @@ def _irregular_geometry(dataset, geometry, *, mesh_type, mesh_points, hilbert_po
             logger.setLevel(level)
         adapt = np.asarray(first.model_image)
         del first
+    snr = (adaptive_mesh.snr_map(adapt, dataset, geometry.pixel_scale)
+           if adapt is not None and adaptive_mesh.HILBERT_WEIGHTING == "snr" else None)
     mesh = adaptive_mesh.build(
         geometry, mesh_type, n_points=mesh_points, adapt=adapt, allowed=allowed,
-        power=hilbert_power, floor=hilbert_floor, beam=beam_scale)
+        power=hilbert_power, floor=hilbert_floor, beam=beam_scale, snr=snr)
     logger.info("mesh: %s", mesh.describe())
     return dataclasses.replace(geometry, mesh=mesh)
 

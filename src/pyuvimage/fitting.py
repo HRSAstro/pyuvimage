@@ -236,6 +236,32 @@ def resolve_criterion(
 # Brightness-adaptive regularisation: ratio of the smoothing strength in
 # bright (inner) vs faint (outer) regions, and the brightness contrast scale.
 ADAPT_FLOOR = 1e-2   # prior width in the faintest regions, relative to the peak
+#: what the adaptive prior's width follows: "model" -- the first-pass model
+#: (default); "soft_snr" -- autoarray's soft S/N transform of the first
+#: pass's S/N map (`soft_snr_map_from`), sampled at the mesh points
+#: (experimental, branch hilbert-snr; irregular meshes only)
+ADAPT_BRIGHTNESS = "model"
+
+
+def _adaptive_brightness(first, dataset, geometry) -> np.ndarray:
+    if ADAPT_BRIGHTNESS == "model" or geometry.mesh is None:
+        return np.clip(first.model_mesh_image.ravel(), 0.0, None)
+    from scipy.ndimage import map_coordinates
+    from autoarray.inversion.mesh.image_mesh.snr_transform import soft_snr_map_from
+
+    from .adaptive_mesh import HILBERT_SNR, snr_map
+
+    snr = snr_map(first.model_image, dataset, geometry.pixel_scale)
+    ny, nx = snr.shape
+    pts = np.asarray(geometry.mesh.points)
+    rows = (ny - 1) / 2.0 - pts[:, 0] / geometry.pixel_scale
+    cols = pts[:, 1] / geometry.pixel_scale + (nx - 1) / 2.0
+    at = map_coordinates(snr, [rows, cols], order=1, mode="constant", cval=0.0)
+    return soft_snr_map_from(at, snr_noise=HILBERT_SNR["snr_noise"],
+                             snr_soft=HILBERT_SNR["snr_soft"],
+                             soft_power=HILBERT_SNR["soft_power"])
+
+
 # How strongly the adaptive prior's width tracks brightness, w = b^power.
 # 2.0 is the default: measured against p=1 on the extended+compact mock it
 # gives the better extended model without overfitting, which is why `adaptive`
@@ -4534,7 +4560,7 @@ def fit_dataset(
             enforce_positive=enforce_positive, warn_on_chi2=False,
             system=system,
         )
-        envelope["brightness"] = np.clip(first.model_mesh_image.ravel(), 0.0, None)
+        envelope["brightness"] = _adaptive_brightness(first, dataset, geometry)
         used_first_prior = dict(first.prior)
         # Drop the first-pass fit before the second one allocates. It holds an
         # `ag.FitInterferometer`, and so the transformed mapping matrix --

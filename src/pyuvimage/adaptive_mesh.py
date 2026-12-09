@@ -43,6 +43,16 @@ ADAPT_MESH_MAX = 48
 HILBERT_POWER = 1.0
 HILBERT_FLOOR = 0.02
 
+#: how the Hilbert points are shared out: "peak" -- (adapt / peak)^power,
+#: floored (the default above); "snr" -- autoarray's `HilbertSNR`
+#: weighting of the first pass's S/N map (experimental, branch hilbert-snr):
+#: a fixed background share, a soft absolute-S/N share, a peak share, and a
+#: cap on points per image pixel
+HILBERT_WEIGHTING = "peak"
+#: `HilbertSNR` parameters (its defaults, tuned on HST/JWST lens images)
+HILBERT_SNR = dict(background=0.25, peak=0.05, peak_power=8.0, snr_noise=2.0,
+                   snr_soft=3.0, soft_power=2.0, max_per_pixel=8.0)
+
 
 @dataclass(eq=False)
 class IrregularMesh:
@@ -146,6 +156,58 @@ def hilbert_points(adapt, pixel_scale: float, n: int, power: float = HILBERT_POW
     return _pixel_yx(ys, xs, adapt.shape, pixel_scale)
 
 
+def snr_map(model_image, dataset, pixel_scale: float) -> np.ndarray:
+    """S/N of a first-pass model at the restoring beam's resolution: the model
+    [Jy/pixel] convolved with the peak-normalised restoring beam [Jy/beam],
+    over the thermal noise of the naturally weighted image, 1/sqrt(sum w)
+    [Jy/beam]. Independent of the prior, unlike `SingleFit.beam_snr`."""
+    from scipy.signal import fftconvolve
+
+    from .beam import fit_beam, gaussian_kernel
+    from .fitting import imager_for
+
+    # `imager_for`, not `DirtyImager`: a streamed dataset is a stub of eight
+    # placeholder visibilities, whose beam and rms describe nothing
+    imager = imager_for(dataset)
+    beam = fit_beam(imager.dirty_beam, pixel_scale)
+    model = np.nan_to_num(np.asarray(model_image, dtype=float))
+    kernel = gaussian_kernel(beam, pixel_scale, model.shape)
+    sigma = float(imager.rms)
+    return fftconvolve(model, kernel, mode="same") / sigma
+
+
+def hilbert_snr_points(snr, pixel_scale: float, n: int, allowed=None,
+                       params: dict | None = None) -> np.ndarray:
+    """``n`` points along the Hilbert curve of the S/N map, with autoarray's
+    `HilbertSNR` probabilities (`weight_map_from`, then the per-pixel cap of
+    `capped_probabilities_from`; here one curve cell is one image pixel)."""
+    from autoarray.inversion.mesh.image_mesh.hilbert import (
+        gilbert2d, inverse_transform_sampling_interpolated,
+    )
+    from autoarray.inversion.mesh.image_mesh.hilbert_snr import (
+        HilbertSNR, capped_probabilities_from,
+    )
+
+    par = {**HILBERT_SNR, **(params or {})}
+    snr = np.clip(np.asarray(snr, dtype=float), 0.0, None)
+    ny, nx = snr.shape
+    if ny != nx:
+        raise ValueError("Hilbert points need a square image")
+    curve = np.array(list(gilbert2d(nx, ny)))
+    if allowed is not None:
+        keep = np.asarray(allowed, bool)[curve[:, 1], curve[:, 0]]
+        curve = curve[keep]
+    sc = snr[curve[:, 1], curve[:, 0]]
+    cap = par.pop("max_per_pixel")
+    p = HilbertSNR(pixels=n, **par).weight_map_from(sc)
+    p = p / p.sum()
+    if cap is not None:
+        p = capped_probabilities_from(p, cap / float(n))
+    _, xs, ys = inverse_transform_sampling_interpolated(
+        p, int(n), curve[:, 0].astype(float), curve[:, 1].astype(float))
+    return _pixel_yx(ys, xs, snr.shape, pixel_scale)
+
+
 def lattice_points(geometry, allowed=None) -> np.ndarray:
     """The rectangular mesh's pixel centres (inside ``allowed``)."""
     m = geometry.mesh_shape[0]
@@ -162,7 +224,8 @@ def lattice_points(geometry, allowed=None) -> np.ndarray:
 
 def build(geometry, mesh_type: str, *, n_points: int | None = None, adapt=None,
           allowed=None, power: float = HILBERT_POWER,
-          floor: float = HILBERT_FLOOR, beam: float | None = None) -> IrregularMesh | None:
+          floor: float = HILBERT_FLOOR, beam: float | None = None,
+          snr=None) -> IrregularMesh | None:
     """The irregular mesh for these options, or None for the plain rectangle."""
     if mesh_type not in MESH_TYPES:
         raise ValueError(f"mesh type must be one of {MESH_TYPES}, not {mesh_type!r}")
@@ -173,8 +236,14 @@ def build(geometry, mesh_type: str, *, n_points: int | None = None, adapt=None,
         if adapt is None:
             raise ValueError("a Hilbert mesh needs an adapt image")
         n = int(n_points or default_points(geometry))
-        inner = hilbert_points(adapt, geometry.pixel_scale, n, power, floor, allowed)
-        kind = "hilbert"
+        if HILBERT_WEIGHTING == "snr":
+            if snr is None:
+                raise ValueError("HilbertSNR weighting needs an S/N map")
+            inner = hilbert_snr_points(snr, geometry.pixel_scale, n, allowed)
+            kind = "hilbert (S/N)"
+        else:
+            inner = hilbert_points(adapt, geometry.pixel_scale, n, power, floor, allowed)
+            kind = "hilbert"
     else:
         inner = lattice_points(geometry, allowed)
         kind = "masked rectangular"
