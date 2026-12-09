@@ -6,7 +6,9 @@ spend them where the emission is instead, on a Delaunay triangulation
 
 * **Hilbert points** (``--mesh-type hilbert``), after PyAutoLens: a cheap
   first-pass model is read along a Hilbert space-filling curve over the image
-  and points are drawn with density following its brightness, so a compact
+  and points are drawn with density following its S/N (autoarray's
+  ``HilbertSNR`` weighting; ``--hilbert-weighting peak`` for the earlier
+  brightness/peak weighting), so a compact
   source in a wide field needs far fewer mesh pixels for the same fidelity
   (docs/adaptive-mesh.md: a 1064-point mesh matched a 4096-pixel rectangle on
   a compact mock). Unlike PyAutoLens, which weights by ``|adapt|``, negative
@@ -43,12 +45,17 @@ ADAPT_MESH_MAX = 48
 HILBERT_POWER = 1.0
 HILBERT_FLOOR = 0.02
 
-#: how the Hilbert points are shared out: "peak" -- (adapt / peak)^power,
-#: floored (the default above); "snr" -- autoarray's `HilbertSNR`
-#: weighting of the first pass's S/N map (experimental, branch hilbert-snr):
-#: a fixed background share, a soft absolute-S/N share, a peak share, and a
-#: cap on points per image pixel
-HILBERT_WEIGHTING = "peak"
+#: how the Hilbert points are shared out (`--hilbert-weighting`):
+#: "snr" (default) -- autoarray's `HilbertSNR` weighting of the first pass's
+#: S/N map: a fixed background share, a soft absolute-S/N share, a peak
+#: share, and a cap on points per image pixel. Fewer points on noise peaks
+#: than "peak" at low S/N (REBELS-25: 15-19% of points in noise-only sky
+#: against 24-27%), the same fits elsewhere; at high S/N it gives a bright
+#: compact core fewer points (9io9 at 1500 points: structure 1.08 against
+#: 1.00). Neither keeps points off phase-error artefacts (NGC 4274): those
+#: are coherent and above S/N 2, so use a mask. claude/autoarray-2026-12-hilbertsnr.md.
+#: "peak" -- the earlier (adapt / peak)^power floored at `HILBERT_FLOOR`.
+HILBERT_WEIGHTINGS = ("snr", "peak")
 #: `HilbertSNR` parameters (its defaults, tuned on HST/JWST lens images)
 HILBERT_SNR = dict(background=0.25, peak=0.05, peak_power=8.0, snr_noise=2.0,
                    snr_soft=3.0, soft_power=2.0, max_per_pixel=8.0)
@@ -225,7 +232,7 @@ def lattice_points(geometry, allowed=None) -> np.ndarray:
 def build(geometry, mesh_type: str, *, n_points: int | None = None, adapt=None,
           allowed=None, power: float = HILBERT_POWER,
           floor: float = HILBERT_FLOOR, beam: float | None = None,
-          snr=None) -> IrregularMesh | None:
+          snr=None, weighting: str = "snr") -> IrregularMesh | None:
     """The irregular mesh for these options, or None for the plain rectangle."""
     if mesh_type not in MESH_TYPES:
         raise ValueError(f"mesh type must be one of {MESH_TYPES}, not {mesh_type!r}")
@@ -236,14 +243,16 @@ def build(geometry, mesh_type: str, *, n_points: int | None = None, adapt=None,
         if adapt is None:
             raise ValueError("a Hilbert mesh needs an adapt image")
         n = int(n_points or default_points(geometry))
-        if HILBERT_WEIGHTING == "snr":
+        if weighting not in HILBERT_WEIGHTINGS:
+            raise ValueError(f"Hilbert weighting must be one of {HILBERT_WEIGHTINGS}, "
+                             f"not {weighting!r}")
+        if weighting == "snr":
             if snr is None:
-                raise ValueError("HilbertSNR weighting needs an S/N map")
+                raise ValueError("the snr Hilbert weighting needs an S/N map (`snr_map`)")
             inner = hilbert_snr_points(snr, geometry.pixel_scale, n, allowed)
-            kind = "hilbert (S/N)"
         else:
             inner = hilbert_points(adapt, geometry.pixel_scale, n, power, floor, allowed)
-            kind = "hilbert"
+        kind = "hilbert"
     else:
         inner = lattice_points(geometry, allowed)
         kind = "masked rectangular"

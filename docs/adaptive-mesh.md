@@ -13,13 +13,39 @@ matrix-free solve needs the rectangle's grid.
 After PyAutoLens's Hilbert image-mesh. A quick first pass (plain Matérn,
 unconstrained, on a coarse rectangle of ¼ the nominal mesh per side, between 16
 and 48) gives an *adapt image*; the image is read along a Hilbert
-space-filling curve and `--mesh-points` points are drawn with density
+space-filling curve and `--mesh-points` points are drawn along it.
 
-    max((adapt⁺ / peak)^power, floor)
+**How the points are shared out** (`--hilbert-weighting`, default `snr`).
+The default is autoarray's `HilbertSNR` weighting, applied to the S/N of the
+first pass: its model convolved with the restoring beam, over the thermal
+noise of the naturally weighted image (1/√Σw). Each pixel of the curve gets
 
-(`--hilbert-power`, `--hilbert-floor`). `adapt⁺` is the adapt image with its
-**negatives clipped**: PyAutoLens weights by |adapt|, and an interferometric
-first pass has negative bowls and sidelobes on which |adapt| put dense points.
+- an even share of 25% of the points, so the background is always covered;
+- 70% in proportion to a soft S/N, ((S/N − 2)⁺ / ((S/N − 2)⁺ + 3))²: zero at
+  or below S/N 2, so noise gets no more than the even share, rising through
+  S/N 5 and saturating on bright emission;
+- 5% in proportion to (S/N / peak)⁸, extra resolution on the brightest
+  compact feature;
+- and no image pixel more than 8 points.
+
+`--hilbert-weighting peak` is the earlier weighting, density ∝
+max((adapt⁺ / peak)^power, floor) (`--hilbert-power`, `--hilbert-floor`).
+In both, **negatives are clipped**: PyAutoLens weighted by |adapt|, and an
+interferometric first pass has negative bowls and sidelobes on which |adapt|
+put dense points.
+
+Measured on three ALMA datasets (Dec 2026; `scripts/hilbert_snr_real.py`):
+the fits and fluxes are the same either way, except where noted.
+
+- **REBELS-25 [CII], peak S/N 15:** `snr` puts 15–19% of the points on
+  noise-only sky against 24–27% for `peak`, which chases noise blobs. The
+  cost is clustering on a faint source (~5 points per image pixel).
+- **9io9, peak S/N 120:** at 1500 points `peak` reaches a white residual
+  (structure ratio 1.00) and `snr` does not (1.08). The soft S/N saturates,
+  so the bright core gets fewer points. At 841 points the two are equal.
+- **NGC 4274, phase errors:** equal with a mask. Without one, neither keeps
+  points off the phase-error stripes: they are coherent and above S/N 2, so
+  they look like source to any S/N weighting. Use a mask.
 A ring of points just outside the field keeps every image pixel inside the
 triangulation. `--mesh` still sets the image grid and the nominal resolution.
 

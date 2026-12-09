@@ -399,14 +399,22 @@ def main(argv: list[str] | None = None) -> int:
         "quarter of the nominal mesh's pixels)",
     )
     p_fit.add_argument(
+        "--hilbert-weighting", default="snr", choices=["snr", "peak"],
+        help="--mesh-type hilbert: how the points are shared out. snr "
+        "(default): by the first pass's S/N, with a quarter spread evenly and "
+        "a soft S/N that ignores noise below S/N 2 and saturates on bright "
+        "emission (autoarray's HilbertSNR); peak: by (brightness / peak)^power "
+        "floored, with --hilbert-power and --hilbert-floor",
+    )
+    p_fit.add_argument(
         "--hilbert-power", type=float, default=1.0,
-        help="--mesh-type hilbert: point density goes as (brightness / "
+        help="--mesh-type hilbert --hilbert-weighting peak: point density goes as (brightness / "
         "peak)^power; below 1 spreads points from the peaks across fainter "
         "emission (default 1)",
     )
     p_fit.add_argument(
         "--hilbert-floor", type=float, default=0.02,
-        help="--mesh-type hilbert: the density floor, relative to the peak, "
+        help="--hilbert-weighting peak: the density floor, relative to the peak, "
         "that keeps some points in faint regions (default 0.02)",
     )
     p_fit.add_argument(
@@ -736,6 +744,7 @@ def main(argv: list[str] | None = None) -> int:
             mesh_points=args.mesh_points,
             hilbert_power=args.hilbert_power,
             hilbert_floor=args.hilbert_floor,
+            hilbert_weighting=args.hilbert_weighting,
             emission_mask=args.mask,
             cube_mesh=args.cube_mesh,
             reload=args.reload,

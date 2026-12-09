@@ -30,13 +30,68 @@ def test_hilbert_points_follow_positive_brightness_only():
     assert on_src > 200 and on_neg < 10
 
 
+def _shares(pts, n, pixel, box):
+    rows = np.rint((n - 1) / 2 - pts[:, 0] / pixel).astype(int)
+    cols = np.rint(pts[:, 1] / pixel + (n - 1) / 2).astype(int)
+    (r0, r1), (c0, c1) = box
+    return ((rows >= r0) & (rows < r1) & (cols >= c0) & (cols < c1)).mean()
+
+
+def test_snr_points_ignore_noise_and_keep_a_background_share():
+    """HilbertSNR weighting (the default): a source at S/N 50 takes most of
+    the points; noise at S/N <= 2 everywhere else, and a negative bowl, get
+    only the even background share; the peak-normalised weighting, by
+    contrast, gives noise at 4% of the peak twice its floor."""
+    n, pix = 64, 0.1
+    rng = np.random.default_rng(0)
+    snr = np.abs(rng.normal(0, 1.0, (n, n))).clip(0, 2.0)        # noise, S/N <= 2
+    snr[20:28, 20:28] = 50.0                                      # source
+    snr[40:48, 40:48] = -50.0                                     # negative bowl
+    pts = adaptive_mesh.hilbert_snr_points(snr, pix, 400)
+    on_src = _shares(pts, n, pix, ((20, 28), (20, 28)))
+    on_neg = _shares(pts, n, pix, ((40, 48), (40, 48)))
+    # 75% of the points follow the source; the 25% background over the
+    # whole field puts 64/4096 of it on any 8x8 box
+    assert on_src > 0.7 and on_neg < 0.03
+    # the noise is ignored, not just outweighed: doubling it changes nothing
+    pts2 = adaptive_mesh.hilbert_snr_points(np.where(snr < 3, 2 * snr.clip(0, 1), snr), pix, 400)
+    assert abs(_shares(pts2, n, pix, ((20, 28), (20, 28))) - on_src) < 0.02
+
+
+def test_snr_points_cap_the_density_per_pixel():
+    """A one-pixel source cannot take more than `max_per_pixel` points."""
+    n, pix = 64, 0.1
+    snr = np.zeros((n, n))
+    snr[30, 30] = 1e4
+    pts = adaptive_mesh.hilbert_snr_points(snr, pix, 400)
+    assert _shares(pts, n, pix, ((30, 31), (30, 31))) * 400 <= \
+        adaptive_mesh.HILBERT_SNR["max_per_pixel"] + 1
+
+
+def test_snr_points_stay_in_the_mask():
+    n, pix = 64, 0.1
+    snr = np.full((n, n), 10.0)
+    allowed = np.zeros((n, n), bool)
+    allowed[10:30, 10:50] = True
+    pts = adaptive_mesh.hilbert_snr_points(snr, pix, 300, allowed=allowed)
+    assert _shares(pts, n, pix, ((10, 30), (10, 50))) == 1.0
+
+
+def test_unknown_weighting_is_refused(demo):
+    _, _, geom, _ = demo
+    with pytest.raises(ValueError, match="weighting"):
+        adaptive_mesh.build(geom, "hilbert", n_points=50, adapt=np.ones(geom.shape_native),
+                            weighting="brightness")
+
+
 def test_masked_mesh_has_free_points_inside_and_zeros_round_it(demo):
     _, _, geom, _ = demo
     n = geom.shape_native[0]
     yy, xx = np.mgrid[0:n, 0:n]
     allowed = np.hypot(yy - n / 2, xx - n / 2) < n / 4
     adapt = np.exp(-np.hypot(yy - n / 2, xx - n / 2) / 3.0)
-    mesh = adaptive_mesh.build(geom, "hilbert", n_points=150, adapt=adapt, allowed=allowed)
+    mesh = adaptive_mesh.build(geom, "hilbert", n_points=150, adapt=adapt, allowed=allowed,
+                               snr=50.0 * adapt)
     free, zero = mesh.points[:mesh.n_free], mesh.points[mesh.n_free:]
     r_free = np.hypot(free[:, 0], free[:, 1]) / geom.pixel_scale
     r_zero = np.hypot(zero[:, 0], zero[:, 1]) / geom.pixel_scale
@@ -136,9 +191,17 @@ def test_cube_channels_use_the_hilbert_mesh_and_mask(tmp_path, streaming, cube_m
             else "each channel gets its own Hilbert mesh") in caplog.text
     allowed = mask.load(region, res.products[0].model_image.shape, res.geometry.pixel_scale, meta)
     assert len(res.products) == 2
+    from scipy.ndimage import binary_dilation
+
+    near = binary_dilation(allowed)        # the mask and the pixel ring round it
     for p in res.products:
         model = np.asarray(p.model_image)
-        assert np.abs(model[~allowed]).max() < 0.01 * model.max()
+        # zero beyond the first pixel outside the (pixel-rasterised) mask; in
+        # that ring, a triangle from the last free point to the zeroed ring
+        # can leave ~1% of the peak (0.6% with --hilbert-weighting peak,
+        # 1.1% with snr, which puts more points near the mask edge)
+        assert np.abs(model[~near]).max() < 1e-6 * model.max()
+        assert np.abs(model[~allowed]).max() < 0.02 * model.max()
         assert model.sum() == pytest.approx(0.05, rel=0.05)
 
 

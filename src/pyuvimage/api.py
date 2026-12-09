@@ -287,7 +287,8 @@ def _model_pixels(geometry, mesh_type, mesh_points) -> int:
 
 
 def _irregular_geometry(dataset, geometry, *, mesh_type, mesh_points, hilbert_power,
-                        hilbert_floor, allowed, criterion, beam_scale, nu, chi2_target):
+                        hilbert_floor, allowed, criterion, beam_scale, nu, chi2_target,
+                        hilbert_weighting="snr"):
     """``geometry`` with its irregular mesh (`adaptive_mesh`) set, or as it was
     for a plain rectangle. A Hilbert mesh first fits a coarse rectangle for
     its adapt image."""
@@ -316,10 +317,19 @@ def _irregular_geometry(dataset, geometry, *, mesh_type, mesh_points, hilbert_po
         adapt = np.asarray(first.model_image)
         del first
     snr = (adaptive_mesh.snr_map(adapt, dataset, geometry.pixel_scale)
-           if adapt is not None and adaptive_mesh.HILBERT_WEIGHTING == "snr" else None)
+           if adapt is not None and hilbert_weighting == "snr" else None)
+    if snr is not None:
+        logger.info("Hilbert points shared out by the first pass's S/N (peak %.0f): "
+                    "%.0f%% evenly, %.0f%% by a soft S/N above %g, %.0f%% to the peak",
+                    float(snr.max()), 100 * adaptive_mesh.HILBERT_SNR["background"],
+                    100 * (1 - adaptive_mesh.HILBERT_SNR["background"]
+                           - adaptive_mesh.HILBERT_SNR["peak"]),
+                    adaptive_mesh.HILBERT_SNR["snr_noise"],
+                    100 * adaptive_mesh.HILBERT_SNR["peak"])
     mesh = adaptive_mesh.build(
         geometry, mesh_type, n_points=mesh_points, adapt=adapt, allowed=allowed,
-        power=hilbert_power, floor=hilbert_floor, beam=beam_scale, snr=snr)
+        power=hilbert_power, floor=hilbert_floor, beam=beam_scale, snr=snr,
+        weighting=hilbert_weighting)
     logger.info("mesh: %s", mesh.describe())
     return dataclasses.replace(geometry, mesh=mesh)
 
@@ -375,6 +385,7 @@ def run(
     mesh_points: int | None = None,
     hilbert_power: float = 1.0,
     hilbert_floor: float = 0.02,
+    hilbert_weighting: str = "snr",
     emission_mask: str | Path | None = None,
     cube_mesh: str = "auto",
 ) -> RunResult:
@@ -569,6 +580,7 @@ def run(
             header=header, cube_prior=cube_prior, transformer=transformer,
             workers=workers, mesh_type=mesh_type, mesh_points=mesh_points,
             hilbert_power=hilbert_power, hilbert_floor=hilbert_floor,
+            hilbert_weighting=hilbert_weighting,
             emission_mask=emission_mask, cube_mesh=cube_mesh,
         )
     uvd = (
@@ -911,7 +923,8 @@ def run(
         allowed = _load_emission_mask(emission_mask, geometry, uvd.meta)
         geometry = _irregular_geometry(
             mfs_dataset, geometry, mesh_type=mesh_type, mesh_points=mesh_points,
-            hilbert_power=hilbert_power, hilbert_floor=hilbert_floor, allowed=allowed,
+            hilbert_power=hilbert_power, hilbert_floor=hilbert_floor,
+            hilbert_weighting=hilbert_weighting, allowed=allowed,
             criterion=criterion, beam_scale=beam_scale, nu=nu, chi2_target=chi2_target)
     mfs_fit = fitting.fit_dataset(
         mfs_dataset, geometry, reg_kind=reg, prior=fixed_prior,
@@ -1012,7 +1025,7 @@ def run(
             _log_channel_brightness()
         channel_mesh = _channel_mesh_spec(
             cube_mesh, geometry, mesh_type, mesh_points, hilbert_power,
-            hilbert_floor, allowed, beam_scale)
+            hilbert_floor, allowed, beam_scale, hilbert_weighting=hilbert_weighting)
         mfs_fit = _fit_summary(mfs_fit)
         mfs_dataset = None
         gc.collect()
@@ -1156,6 +1169,7 @@ def run_streamed(
     mesh_points: int | None = None,
     hilbert_power: float = 1.0,
     hilbert_floor: float = 0.02,
+    hilbert_weighting: str = "snr",
     emission_mask: str | Path | None = None,
     cube_mesh: str = "auto",
 ) -> RunResult:
@@ -1413,7 +1427,8 @@ def run_streamed(
         allowed = _load_emission_mask(emission_mask, geometry, header.meta)
         geometry = _irregular_geometry(
             stub, geometry, mesh_type=mesh_type, mesh_points=mesh_points,
-            hilbert_power=hilbert_power, hilbert_floor=hilbert_floor, allowed=allowed,
+            hilbert_power=hilbert_power, hilbert_floor=hilbert_floor,
+            hilbert_weighting=hilbert_weighting, allowed=allowed,
             criterion=criterion, beam_scale=beam_scale, nu=nu, chi2_target=chi2_target)
     logger.info("fitting MFS image (%d visibility samples, none held)...", terms.n_vis)
     if matrix_free:
@@ -1508,7 +1523,7 @@ def run_streamed(
             _log_channel_brightness()
         channel_mesh = _channel_mesh_spec(
             cube_mesh, geometry, mesh_type, mesh_points, hilbert_power,
-            hilbert_floor, allowed, beam_scale)
+            hilbert_floor, allowed, beam_scale, hilbert_weighting=hilbert_weighting)
         mfs_summary = _fit_summary(mfs_fit)
         products = []
         freqs = header.frequencies
@@ -2377,7 +2392,7 @@ CUBE_PRIOR_MODES = ("mfs", "channel", "per-channel")
 
 
 def _channel_mesh_spec(cube_mesh, geometry, mesh_type, mesh_points, hilbert_power,
-                       hilbert_floor, allowed, beam_scale):
+                       hilbert_floor, allowed, beam_scale, hilbert_weighting="snr"):
     """What a cube channel needs to build its own mesh, or None to share the
     MFS fit's.
 
@@ -2411,7 +2426,7 @@ def _channel_mesh_spec(cube_mesh, geometry, mesh_type, mesh_points, hilbert_powe
         "base_geometry": dataclasses.replace(geometry, mesh=None),
         "mesh_type": mesh_type, "mesh_points": geometry.mesh.n_free,
         "hilbert_power": hilbert_power, "hilbert_floor": hilbert_floor,
-        "allowed": allowed, "beam_scale": beam_scale,
+        "hilbert_weighting": hilbert_weighting, "allowed": allowed, "beam_scale": beam_scale,
     }
 
 
@@ -2426,6 +2441,7 @@ def _channel_geometry(task, dataset, geometry, envelope):
         dataset, spec["base_geometry"], mesh_type=spec["mesh_type"],
         mesh_points=spec["mesh_points"], hilbert_power=spec["hilbert_power"],
         hilbert_floor=spec["hilbert_floor"], allowed=spec["allowed"],
+        hilbert_weighting=spec.get("hilbert_weighting", "snr"),
         criterion=task["criterion"], beam_scale=spec["beam_scale"], nu=task["nu"],
         chi2_target=task["chi2_target"])
     return g, envelope

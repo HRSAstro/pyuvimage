@@ -298,8 +298,9 @@ inside the mask only.
 | flag | default | |
 |---|---|---|
 | `--mesh-points` | ¼ of the nominal mesh (841 for a 58×58 mesh) | number of free points |
-| `--hilbert-power` | 1.0 | how strongly density follows brightness |
-| `--hilbert-floor` | 0.02 | density on faint emission and empty sky, relative to the peak |
+| `--hilbert-weighting` | `snr` | `snr`: points follow the first pass's S/N, with a quarter spread evenly and noise below S/N 2 ignored; `peak`: the earlier brightness/peak weighting |
+| `--hilbert-power` | 1.0 | `peak` only: how strongly density follows brightness |
+| `--hilbert-floor` | 0.02 | `peak` only: density on faint emission and empty sky, relative to the peak |
 
 **When it pays.** The model has as many parameters as points, and the w-tilde
 solve costs `n_points³`. On a compact source in a wide field it does the work

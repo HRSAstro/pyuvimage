@@ -1,16 +1,22 @@
-"""HilbertSNR (autoarray 2026.12) against our Hilbert default on 9io9 at 135 GHz.
+"""HilbertSNR (autoarray >= 2026.11.27) against the earlier brightness/peak
+Hilbert weighting, on 9io9, REBELS-25 and NGC 4274 (Dec 2026).
 
-    python scripts/hilbert_snr_9io9.py          # run, save json
-    python scripts/hilbert_snr_9io9.py --plot   # figure from the json
+    python scripts/hilbert_snr_real.py --data=9io9            # run, save json
+    python scripts/hilbert_snr_real.py --data=9io9 --plot     # summary + figure
 
-Arms, each at 841 (default, 1/4 of the nominal 58^2) and 1500 points:
-  peak       our default: (adapt / peak)^1, floor 0.02
-  snr        HilbertSNR weighting of the first pass's S/N map (background
-             25%, soft S/N 70%, peak 5%, <= 8 points per image pixel)
-  snr+prior  as snr, and the adaptive prior follows the soft S/N
-             (`soft_snr_map_from`) instead of the first-pass model
-plus the 58^2 rectangle as the reference. Same options otherwise: --fov 8,
-adaptive prior, auto criterion, positivity.
+--data: 9io9 (135 GHz, peak S/N ~120), rebels25 ([CII] MFS, peak S/N 15),
+ngc4274 (phase errors, Hannah's mask), ngc4274_nomask. Arms: rect (the
+rectangle, for reference), peak (--hilbert-weighting peak: (b/peak)^1, floor
+0.02) and snr (HilbertSNR, now the default). The 9io9 json also holds a
+"snr+prior" arm (the adaptive prior following the soft S/N), since removed:
+it made no difference.
+
+Results (claude/autoarray-2026-12-hilbertsnr.md): the same fit quality and
+fluxes everywhere except 9io9 at 1500 points (structure 1.08 against 1.00:
+the soft S/N saturates, so the bright core gets fewer points); fewer points on
+noise at low S/N (REBELS-25: 15-19% against 24-27%); neither keeps points off
+NGC 4274's phase-error artefacts without a mask. NGC 4274 needs the kernel
+cached on the Mac (the 384^2 build was killed in a 7 GB container).
 """
 from __future__ import annotations
 
@@ -26,8 +32,7 @@ UP = "/mnt/user-data/uploads/Work"
 #: name: (dataset, run options, arms)
 SETS = {
     "9io9": ("testing_data/J0209_135GHz/9io9_135GHz_cont.npz", dict(fov=8.0, kernel_cache="/home/claude/kernels_9io9"),
-             [("rect", None), ("peak", 841), ("snr", 841), ("snr+prior", 841),
-              ("peak", 1500), ("snr", 1500), ("snr+prior", 1500)]),
+             [("rect", None), ("peak", 841), ("snr", 841), ("peak", 1500), ("snr", 1500)]),
     # low S/N: [CII] at z = 7.3, MFS over the whole band
     "rebels25": (f"{UP}/REBELS_25/Rebels25.concat.CII.npz", dict(fov=3.5, kernel_cache="/home/claude/kernels_rebels25"),
                  [("rect", None), ("peak", None), ("snr", None), ("peak", "half"),
@@ -50,11 +55,12 @@ OUT = Path(f"figures/hilbert_snr_{NAME}.json")
 def run_arm(name, n):
     from pyuvimage import adaptive_mesh, api, fitting
 
-    adaptive_mesh.HILBERT_WEIGHTING = "peak" if name in ("peak", "rect") else "snr"
-    fitting.ADAPT_BRIGHTNESS = "soft_snr" if name == "snr+prior" else "model"
+    if name == "snr+prior":
+        raise ValueError("the soft-S/N adaptive prior was removed after this test "
+                         "(no difference on 9io9); its results stay in the json")
     kw = dict(write=False, uncertainty="none", **OPTS)
     if name != "rect":
-        kw.update(mesh_type="hilbert", mesh_points=n)
+        kw.update(mesh_type="hilbert", mesh_points=n, hilbert_weighting=name)
     t0 = time.perf_counter()
     res = api.run(DATA, **kw)
     dt = time.perf_counter() - t0
