@@ -208,9 +208,15 @@ is at (dRA +2", dDec -2"):
 | C | `exp[+2 pi i (-u dRA + v dDec)]` | dRA +1.59, dDec +2.71 — what pyuvimage did |
 | D | `exp[+2 pi i (-u dRA - v dDec)]` | dRA +1.59, dDec -2.71 — CASA |
 
-`uvdata.V_SIGN` applies D, in the accessor rather than at import so that
-datasets exported earlier keep working. `mock.uv_of` uses the same helper, so
-mocks are built in the frame the imager reads.
+Until December 2026 pyuvimage applied D by negating v in its `uv_wavelengths`
+accessor (`V_SIGN = -1`), so that autoarray saw sky-frame baselines. From
+autoarray 2026.12.12.1 autoarray applies D itself (PyAutoArray #735,
+`uv_wavelengths_sky_frame_from`), so the accessor now returns the measurement
+set's (u, v) unchanged — a second negation would mirror every image — and
+pyuvimage's own phase kernels (point and Gaussian components, the disc model,
+the wide-field survey, the pynufft transformer, the recentring ramps) convert
+with `uvdata.sky_frame_uv` where the phase is formed. `mock.uv_of` returns
+the accessor's (u, v), so mocks are built in the frame the imager reads.
 
 **The test that would have caught it**, and now does:
 `tests/test_sky_orientation.py` writes the visibilities of a point source out

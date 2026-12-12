@@ -41,33 +41,64 @@ _FILES = {
 }
 
 
-# The sign of v, measured rather than assumed.
+# The sign of v.
 #
-# The imaging stack works in a grid (y, x) with y = dDec and x = -dRA, and
-# forms images as `sum V exp[+2 pi i (u x + v y)]`. Whether that reproduces
-# the sky depends on the sign convention of the UVW column in the measurement
-# set, and the two candidates differ by a *mirror in declination* -- which no
-# round-trip test can catch, because the mock generator and the imager share
-# whatever convention is in force.
+# (u, v) are held, passed around and handed to autoarray exactly as the
+# measurement set stores them (CASA UVW), for which a point of unit flux at
+# sky offset (dRA, dDec), East and North positive, has
 #
-# Settled against CASA on Ruby CO(7-6) (2026-08-28). The same visibilities
-# imaged four ways, the source's true position being (dRA +2", dDec -2"):
+#     V(u, v) = exp[+2 pi i (u dRA + v dDec)].
 #
-#     exp[+2 pi i (+u dRA + v dDec)]   ->  dRA -1.59, dDec +2.71
-#     exp[+2 pi i (+u dRA - v dDec)]   ->  dRA -1.59, dDec -2.71
-#     exp[+2 pi i (-u dRA + v dDec)]   ->  dRA +1.59, dDec +2.71   <- was this
-#     exp[+2 pi i (-u dRA - v dDec)]   ->  dRA +1.59, dDec -2.71   <- CASA
+# The image grid is (y, x) with y = dDec and x = -dRA, and its transforms are
+# written as V = sum I exp[-2 pi i (u' x + v' y)]: matching the two needs
+# u' = u, v' = -v. Every kernel that turns baselines into a phase converts
+# them with `sky_frame_uv` exactly once, at the formula: autoarray's own
+# (from 2026.12.12.1, `uv_wavelengths_sky_frame_from`) and pyuvimage's
+# (`pointsource`, `pointonly`, `discmodel`, `beam.WideFieldAccumulator`, the
+# pynufft transformer, the recentring ramps).
 #
-# so v as stored has the opposite sign to the one the grid convention wants,
-# and negating it here puts every downstream product -- images, the fitted
-# model, the FITS WCS, the restoring beam's position angle, the recentring
-# phase ramp -- into the true sky frame at once. Applied in the accessor
-# rather than at import so that datasets exported before this keep working.
-#
-# Hannah found it by imaging the same measurement set in CASA and getting the
-# source in the opposite quadrant in declination. Every Dec this reported
-# before 28 Aug is sign-flipped.
-V_SIGN = -1.0
+# History. The convention was settled against CASA on Ruby CO(7-6)
+# (2026-08-28): imaged four ways, with the source truly at (dRA +2", dDec
+# -2"), only exp[+2 pi i (-u dRA - v dDec)] in the grid's (x, y) put it there.
+# Until autoarray adopted it (PyAutoArray #735, release 2026.12.12.1)
+# pyuvimage negated v in the `uv_wavelengths` / `flattened` accessors
+# (`V_SIGN = -1`) so that autoarray saw sky-frame baselines. With the
+# negation now inside autoarray, that accessor flip is gone: keeping it would
+# negate v twice and mirror every image in declination. Every Dec reported
+# before 28 Aug 2026 is sign-flipped; `tests/test_sky_orientation.py` pins
+# the convention against an explicit forward model.
+
+
+#: the first autoarray that negates v itself; with an older one the accessor's
+#: unflipped (u, v) would image every source mirrored in declination
+AUTOARRAY_SKY_FRAME_RELEASE = "2026.12.12.1"
+
+
+def require_sky_frame_autoarray() -> None:
+    """Refuse to fit with an autoarray older than `AUTOARRAY_SKY_FRAME_RELEASE`:
+    it would take the measurement set's (u, v) as the grid's and mirror the
+    sky in declination, silently."""
+    try:
+        from autoarray.operators.transformer_util import uv_wavelengths_sky_frame_from  # noqa: F401
+    except ImportError:
+        import autoarray
+
+        raise ImportError(
+            f"pyuvimage needs autoarray >= {AUTOARRAY_SKY_FRAME_RELEASE} (found "
+            f"{getattr(autoarray, '__version__', '?')}): from that release autoarray "
+            "converts (u, v) to the image grid's frame itself, and pyuvimage no longer "
+            "does, so an older autoarray would mirror every image in declination. "
+            f"Upgrade with: pip install --upgrade \"autoarray>={AUTOARRAY_SKY_FRAME_RELEASE}\" "
+            f"\"autogalaxy>={AUTOARRAY_SKY_FRAME_RELEASE}\"") from None
+
+
+def sky_frame_uv(uv_wavelengths: np.ndarray) -> np.ndarray:
+    """(u, v) as the measurement set holds them -> the image grid's frame,
+    (u, -v): autoarray's `uv_wavelengths_sky_frame_from`, for pyuvimage's own
+    phase kernels. Apply it once, where the phase is formed."""
+    from autoarray.operators.transformer_util import uv_wavelengths_sky_frame_from
+
+    return np.asarray(uv_wavelengths_sky_frame_from(np.asarray(uv_wavelengths, dtype=float)))
 
 
 @dataclass
@@ -138,13 +169,10 @@ class UVData:
         return _fractional_bandwidth(self.frequencies)
 
     def uv_wavelengths(self, channel: int) -> np.ndarray:
-        """(n_vis, 2) u,v in wavelengths for one channel, in the sky frame.
-
-        See `V_SIGN` for why v changes sign on the way out.
-        """
+        """(n_vis, 2) u,v in wavelengths for one channel, as the measurement
+        set holds them (see `sky_frame_uv` for the image grid's frame)."""
         scale = self.frequencies[channel] / C_M_S
-        uv = self.uvw[:, :2] * scale
-        return np.column_stack((uv[:, 0], V_SIGN * uv[:, 1]))
+        return self.uvw[:, :2] * scale
 
     @property
     def max_baseline_wavelengths(self) -> float:
@@ -228,7 +256,6 @@ class UVData:
         """
         scale = np.asarray(self.frequencies, dtype=float) / C_M_S
         uv = self.uvw[None, :, :2] * scale[:, None, None]      # (n_chan, n_vis, 2)
-        uv[..., 1] *= V_SIGN
         uv = uv.reshape(-1, 2)
         if self.flags is None:
             return uv, self.data.flatten(), self.noise.flatten()
@@ -881,12 +908,12 @@ def shift_image_centre(
         )
 
     # The ramp for every channel at once: the angle is the (n_vis,) metre
-    # projection u x0 + v y0 times each channel's nu/c -- an outer product,
+    # projection u x0 + v y0 (sky frame: v negated, `sky_frame_uv`) times each channel's nu/c -- an outer product,
     # so one (n_chan, n_vis) real array holds it, and the complex phase is
     # multiplied into the data in the same buffer. The per-channel loop this
     # replaces copied the data and the noise in full before touching them.
-    uvw = np.asarray(dataset.uvw, dtype=float)
-    metres = (uvw[:, 0] * x0 + V_SIGN * uvw[:, 1] * y0) * (2.0 * np.pi * ARCSEC_RAD)
+    uvw = sky_frame_uv(np.asarray(dataset.uvw, dtype=float)[:, :2])
+    metres = (uvw[:, 0] * x0 + uvw[:, 1] * y0) * (2.0 * np.pi * ARCSEC_RAD)
     scale = np.asarray(dataset.frequencies, dtype=float) / C_M_S
     phase = np.exp(1j * (scale[:, None] * metres[None, :]))
     np.multiply(dataset.data, phase, out=phase)

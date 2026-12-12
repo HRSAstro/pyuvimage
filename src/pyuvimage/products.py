@@ -33,7 +33,7 @@ def to_fits_orientation(native: np.ndarray) -> np.ndarray:
     to fix declinations that came out mirrored; two flips cancel, so the
     written file was then *unflipped* -- and it looked correct only because it
     cancelled a third mirror, in the imaging itself, where `v` had the wrong
-    sign (see `uvdata.V_SIGN`). Fixing that sign made the double flip visible
+    sign (see the note above `uvdata.sky_frame_uv`). Fixing that sign made the double flip visible
     immediately. Pinned by `tests/test_sky_orientation.py`, which places a
     source from a written-out forward model rather than a round trip.
     """

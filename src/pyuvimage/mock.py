@@ -11,7 +11,7 @@ import numpy as np
 import autogalaxy as ag
 
 from .grids import resolve_geometry
-from .uvdata import C_M_S, V_SIGN, UVData
+from .uvdata import C_M_S, UVData
 
 
 def random_uv_coverage(
@@ -54,16 +54,15 @@ def exponential_image(
 
 
 def uv_of(uvw_m: np.ndarray, frequency_hz: float) -> np.ndarray:
-    """(u, v) in wavelengths, in the same sky frame `UVData.uv_wavelengths`
-    uses -- `V_SIGN` and all.
+    """(u, v) in wavelengths, as `UVData.uv_wavelengths` gives them (the
+    measurement set's convention; the kernels convert, `uvdata.sky_frame_uv`).
 
     Mocks have to be built in the frame the imager reads, or a round trip
     closes on a mirrored sky and every astrometry test passes while the real
     data comes out flipped in declination. That is exactly what happened
-    before 28 Aug; see `uvdata.V_SIGN`.
+    before 28 Aug; see the note above `uvdata.sky_frame_uv`.
     """
-    uv = np.asarray(uvw_m)[:, :2] * (float(frequency_hz) / C_M_S)
-    return np.column_stack((uv[:, 0], V_SIGN * uv[:, 1]))
+    return np.asarray(uvw_m)[:, :2] * (float(frequency_hz) / C_M_S)
 
 
 def simulate(

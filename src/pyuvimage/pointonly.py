@@ -44,6 +44,8 @@ from pathlib import Path
 
 import numpy as np
 
+
+from .uvdata import sky_frame_uv
 from .pointsource import (
     ARCSEC_TO_RAD,
     DEFAULT_MAX_POINTS,
@@ -150,13 +152,19 @@ FWHM_PER_SIGMA = 2.0 * np.sqrt(2.0 * np.log(2.0))
 
 def gaussian_uv_terms(uv, shape):
     """(taper, u_maj, u_min) of an elliptical Gaussian ``shape`` = (sigma_maj,
-    sigma_min [arcsec], theta [rad, the major axis's PA east of north]).
+    sigma_min [arcsec], theta [rad, the major axis's PA east of north]), for
+    the measurement set's (u, v) (`_gaussian_uv_terms_sky` takes the grid's).
 
     A Gaussian of covariance S has the taper exp(-2 pi^2 u^T S u). The major
     axis points along (y, x) = (cos theta, -sin theta) on the grid (north up,
     east = -x), and grid y pairs with v, x with u, so u_maj = v cos - u sin,
     u_min = u cos + v sin.
     """
+    return _gaussian_uv_terms_sky(sky_frame_uv(uv), shape)
+
+
+def _gaussian_uv_terms_sky(uv, shape):
+    """`gaussian_uv_terms` for (u, v) already in the grid's frame."""
     s_a, s_b, th = shape
     c, sn = np.cos(th), np.sin(th)
     u_maj = uv[:, 1] * c - uv[:, 0] * sn
@@ -169,7 +177,8 @@ def gaussian_uv_terms(uv, shape):
 def _stacked_columns(uv, ys, xs, shapes=None) -> np.ndarray:
     """``[Re; Im]`` of unit components at grid (ys, xs) arcsec, (2 n_vis, k):
     points, or Gaussians where ``shapes[j]`` is not None; the convention of
-    `pointsource.point_visibilities`."""
+    `pointsource.point_visibilities` (measurement-set (u, v) in)."""
+    uv = sky_frame_uv(uv)
     ys = np.asarray(ys, dtype=float).ravel()
     xs = np.asarray(xs, dtype=float).ravel()
     n = uv.shape[0]
@@ -181,7 +190,7 @@ def _stacked_columns(uv, ys, xs, shapes=None) -> np.ndarray:
     np.sin(phase, out=out[n:])
     for j, shape in enumerate(shapes or []):
         if shape is not None:
-            t = gaussian_uv_terms(uv, shape)[0]
+            t = _gaussian_uv_terms_sky(uv, shape)[0]
             out[:n, j] *= t
             out[n:, j] *= t
     return out
@@ -639,7 +648,8 @@ class JointModel:
     """
 
     def __init__(self, backend, kinds, fixed_position, holds=None):
-        self.uv = backend.uv
+        self.uv = backend.uv                         # the measurement set's
+        self.uv_sky = sky_frame_uv(backend.uv)       # the grid's, for the phases
         self.sw = np.sqrt(backend.w_stack)
         self.d = np.concatenate([backend.data.real, backend.data.imag])
         self.kinds = list(kinds)                     # "point" / "gaussian"
@@ -693,11 +703,11 @@ class JointModel:
         n = self.uv.shape[0]
         out = []
         for a, (y, x), shape in self.unpack(theta):
-            ph = -2.0 * np.pi * ARCSEC_TO_RAD * (self.uv[:, 0] * x + self.uv[:, 1] * y)
+            ph = -2.0 * np.pi * ARCSEC_TO_RAD * (self.uv_sky[:, 0] * x + self.uv_sky[:, 1] * y)
             c, sn = np.cos(ph), np.sin(ph)
             t = um = un = None
             if shape is not None:
-                t, um, un = gaussian_uv_terms(self.uv, shape)
+                t, um, un = _gaussian_uv_terms_sky(self.uv_sky, shape)
             out.append((a, ph, c, sn, t, um, un, shape))
         return n, out
 
@@ -723,8 +733,8 @@ class JointModel:
             k += 1
             if not fixed:
                 dphase = np.concatenate([-tt * sn, tt * c])  # d[cos; sin]/d phase
-                J[:, k] = a * dphase * np.tile(-two_pi_arc * self.uv[:, 1], 2)   # y
-                J[:, k + 1] = a * dphase * np.tile(-two_pi_arc * self.uv[:, 0], 2)  # x
+                J[:, k] = a * dphase * np.tile(-two_pi_arc * self.uv_sky[:, 1], 2)   # y
+                J[:, k + 1] = a * dphase * np.tile(-two_pi_arc * self.uv_sky[:, 0], 2)  # x
                 k += 2
             if shape is not None:
                 sa, sb = shape[0] * ARCSEC_TO_RAD, shape[1] * ARCSEC_TO_RAD

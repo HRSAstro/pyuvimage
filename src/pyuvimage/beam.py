@@ -307,7 +307,9 @@ class WideFieldAccumulator:
         self.total = 0.0
 
     def add(self, uv_wavelengths: np.ndarray, data: np.ndarray, noise: np.ndarray) -> None:
-        uv = np.asarray(uv_wavelengths, dtype=float)
+        from .uvdata import sky_frame_uv
+
+        uv = sky_frame_uv(uv_wavelengths)            # the grid's frame: v negated
         d = np.asarray(data)
         sig = np.asarray(noise)
         if len(d) == 0:

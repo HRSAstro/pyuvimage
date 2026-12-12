@@ -53,6 +53,7 @@ from scipy.optimize import minimize
 from scipy.special import j1
 
 from .envelope import cached_inverse_covariance
+from .uvdata import sky_frame_uv
 from .pointsource import ARCSEC_TO_RAD, grid_to_sky, image_to_sky, sky_to_grid
 
 # First zero of J1: the Airy disc's first visibility null is at
@@ -110,8 +111,9 @@ def disc_shape_visibilities(
     """Unit-total-flux uniform disc at grid position (y, x): the Airy pattern.
 
     The flux multiplies this linearly, so the disc fit can profile it out.
+    (u, v) as the measurement set holds them; the phase uses the grid's frame.
     """
-    uv = np.asarray(uv_wavelengths)
+    uv = sky_frame_uv(uv_wavelengths)
     q = np.hypot(uv[:, 0], uv[:, 1])
     arg = 2.0 * np.pi * radius_arcsec * ARCSEC_TO_RAD * q
     # 2 J1(z)/z -> 1 as z -> 0; the series is used below z = 1e-8 where the
@@ -269,7 +271,7 @@ class PolarGrid:
         the analytic Airy pattern is the check).  Capped at `max_sub`^2
         points per cell to bound the cost.
         """
-        uv = np.asarray(uv_wavelengths)
+        uv = sky_frame_uv(uv_wavelengths)            # the grid's frame
         q_max = float(np.max(np.hypot(uv[:, 0], uv[:, 1])))
         dr = self.radius / self.n_rings
         n_vis = uv.shape[0]

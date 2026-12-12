@@ -35,6 +35,8 @@ import numpy as np
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
 
+from .uvdata import sky_frame_uv
+
 logger = logging.getLogger("pyuvimage")
 
 ARCSEC_TO_RAD = np.pi / (180.0 * 3600.0)
@@ -143,8 +145,11 @@ def point_visibilities(uv_wavelengths: np.ndarray, y: float, x: float) -> np.nda
     """Exact unit-amplitude visibilities of a point at grid position (y, x).
 
     Matches autoarray's DFT convention, phase = -2 pi (x u + y v) with x, y in
-    radians (verified to machine precision against the transformer).
+    radians and (u, v) in the grid's frame (`uvdata.sky_frame_uv`; the input
+    is the measurement set's), verified to machine precision against the
+    transformer.
     """
+    uv_wavelengths = sky_frame_uv(uv_wavelengths)
     phase = -2.0 * np.pi * (
         x * ARCSEC_TO_RAD * uv_wavelengths[:, 0]
         + y * ARCSEC_TO_RAD * uv_wavelengths[:, 1]
@@ -436,7 +441,8 @@ class AugmentedSystem:
 
     def __init__(self, inversion, dataset):
         self.inversion = inversion
-        self.uv = np.asarray(dataset.uv_wavelengths)
+        # the grid's frame (v negated), for the phase formulas below only
+        self.uv = sky_frame_uv(dataset.uv_wavelengths)
         noise = np.asarray(dataset.noise_map)
         data = np.asarray(dataset.data)
         self.w_re, self.w_im = 1.0 / noise.real**2, 1.0 / noise.imag**2

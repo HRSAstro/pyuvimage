@@ -49,7 +49,7 @@ from typing import Iterable, Iterator
 
 import numpy as np
 
-from .uvdata import C_M_S, V_SIGN, UVData, MultiSpwUVData, pooled_noise
+from .uvdata import C_M_S, UVData, MultiSpwUVData, pooled_noise, sky_frame_uv
 
 logger = logging.getLogger("pyuvimage")
 
@@ -149,7 +149,7 @@ class VisibilityChunk:
     definition does. Both are n_rows long -- kilobytes.
     """
 
-    uv: np.ndarray        # (n, 2) float64, v already carries V_SIGN
+    uv: np.ndarray        # (n, 2) float64, measurement-set (u, v) in wavelengths
     data: np.ndarray      # (n,) complex128
     noise: np.ndarray     # (n,) complex128, sigma_re + 1j sigma_im
     spw: int = 0
@@ -194,7 +194,6 @@ def _block_to_chunk(
     r0, r1 = rows
     scale = np.asarray(freqs, dtype=float) / C_M_S
     uv = uvw[None, r0:r1, :2] * scale[:, None, None]
-    uv[..., 1] *= V_SIGN
     uv = uv.reshape(-1, 2)
     d = np.asarray(data, dtype=complex)[:, r0:r1].reshape(-1)
     n = np.asarray(noise, dtype=complex)[:, r0:r1].reshape(-1)
@@ -475,8 +474,9 @@ def recentred(chunks: Iterable[VisibilityChunk], centre_arcsec: tuple[float, flo
     """The chunks with the reconstruction centre moved to ``(y0, x0)`` arcsec.
 
     `uvdata.shift_image_centre`, chunk by chunk: the phase ramp
-    ``V' = V exp(+2 pi i (u x0 + v y0))`` with (u, v) in wavelengths -- the
-    chunk's `uv` already carries V_SIGN and the channel's frequency, so the
+    ``V' = V exp(+2 pi i (u x0 + v y0))`` with (u, v) in wavelengths in the
+    grid's frame (`sky_frame_uv`) -- the chunk's `uv` already carries the
+    channel's frequency, so the
     ramp is one complex exponential per sample and needs nothing from outside
     the chunk -- and the noise pooled in quadrature, because a phase rotation
     mixes the real and imaginary parts (see `pooled_noise`). A zero offset
@@ -491,7 +491,8 @@ def recentred(chunks: Iterable[VisibilityChunk], centre_arcsec: tuple[float, flo
         return
     for ch in chunks:
         if len(ch):
-            angle = (2.0 * np.pi * ARCSEC_RAD) * (ch.uv[:, 0] * x0 + ch.uv[:, 1] * y0)
+            sky = sky_frame_uv(ch.uv)
+            angle = (2.0 * np.pi * ARCSEC_RAD) * (sky[:, 0] * x0 + sky[:, 1] * y0)
             ch.data = ch.data * np.exp(1j * angle)
             ch.noise = pooled_noise(ch.noise)
         yield ch

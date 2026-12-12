@@ -9,7 +9,7 @@ declination for weeks and every one of those tests passed.
 So these tests do not use `mock.simulate`. They write the visibilities of a
 point source out by hand, from a forward model stated explicitly here, and ask
 where pyuvimage puts it. The forward model is the one measured against CASA on
-Ruby CO(7-6) -- see `uvdata.V_SIGN` -- namely, for the (u, v) as a measurement
+Ruby CO(7-6) -- see the note above `uvdata.sky_frame_uv` -- namely, for the (u, v) as a measurement
 set stores them,
 
     V(u, v) = flux * exp[+2 pi i (u * dRA + v * dDec)]

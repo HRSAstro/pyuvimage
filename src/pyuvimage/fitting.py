@@ -25,6 +25,10 @@ import numpy as np
 
 import autogalaxy as ag
 
+from .uvdata import require_sky_frame_autoarray
+
+require_sky_frame_autoarray()
+
 from .beam import DirtyImager
 from .grids import ImageGeometry
 from .uvdata import REIM_ASYMMETRY_WARN
@@ -324,12 +328,17 @@ def pynufft_transformer_class():
 
             # pynufft wants uv in radians per pixel, scaled to [-pi, pi) at
             # the image grid's Nyquist frequency, in (v, u) order
+            # (u, v) arrive as the measurement set holds them, like
+            # autoarray's transformers'; the phases are in the grid's frame
+            from .uvdata import sky_frame_uv
+
+            uv_sky = sky_frame_uv(self.uv_wavelengths)
             pixel_rad = self.grid.pixel_scales[0] * units.arcsec.to(units.rad)
             nyquist = 1.0 / (2.0 * pixel_rad)
             om = np.array(
                 [
-                    self.uv_wavelengths[:, 1] / nyquist * np.pi,
-                    self.uv_wavelengths[:, 0] / nyquist * np.pi,
+                    uv_sky[:, 1] / nyquist * np.pi,
+                    uv_sky[:, 0] / nyquist * np.pi,
                 ]
             ).T
             shape = self.grid.shape_native
@@ -342,7 +351,7 @@ def pynufft_transformer_class():
             self.half_pixel_shift = bool(PYNUFFT_HALF_PIXEL_SHIFT)
             self.shift = np.exp(
                 -2.0j * np.pi * half_pix
-                * (self.uv_wavelengths[:, 1] + self.uv_wavelengths[:, 0])
+                * (uv_sky[:, 1] + uv_sky[:, 0])
             ) if self.half_pixel_shift else np.ones(len(self.uv_wavelengths), dtype=complex)
 
             # What `image_from(use_adjoint_scaling=True)` multiplies by, to put
