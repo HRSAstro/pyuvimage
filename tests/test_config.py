@@ -323,3 +323,60 @@ def _fit_parser():
         if isinstance(a, argparse._SubParsersAction)
     ][0]
     return subparsers.choices["fit"]
+
+
+# --- pyuvimage disc ---------------------------------------------------------
+
+DISC_TEMPLATE = REPO / "docs" / "disc-config-template.json"
+
+
+class _Stop(Exception):
+    pass
+
+
+@pytest.fixture
+def disc_calls(monkeypatch):
+    """Every `run_disc(...)` `pyuvimage disc` makes, stopped before fitting."""
+    from pyuvimage import discmodel
+
+    seen = []
+
+    def fake(*a, **k):
+        seen.append((a, k))
+        raise _Stop
+
+    monkeypatch.setattr(discmodel, "run_disc", fake)
+    return seen
+
+
+def _disc(argv, calls):
+    with pytest.raises(_Stop):
+        cli.main(argv)
+    return calls[-1]
+
+
+def test_disc_reads_a_config_and_the_command_line_wins(tmp_path, disc_calls):
+    path = write(tmp_path, {"dataset": "star.npz", "radius": 0.02, "n-rings": 5,
+                            "reg": "exponential", "centre": [0.01, -0.02]})
+    (dataset,), kw = _disc(["disc", "--config", path, "--n-rings", "7"], disc_calls)
+    assert dataset == "star.npz"
+    assert kw["radius_arcsec"] == 0.02 and kw["reg"] == "exponential"
+    assert kw["n_rings"] == 7                       # the flag, not the file
+    assert kw["centre"] == (0.01, -0.02)
+
+
+def test_the_disc_template_reproduces_every_default(disc_calls):
+    """docs/disc-config-template.json must change nothing: it gives the same
+    `run_disc(...)` call as the bare command line on its dataset."""
+    template = json.loads(DISC_TEMPLATE.read_text())
+    a_file, from_file = _disc(["disc", "--config", str(DISC_TEMPLATE)], disc_calls)
+    a_flags, from_flags = _disc(["disc", template["dataset"]], disc_calls)
+    assert a_file == a_flags == (template["dataset"],)
+    assert from_file == from_flags
+
+
+def test_the_fit_and_disc_configs_do_not_mix(tmp_path, disc_calls):
+    """A fit key is not a disc flag: refused, naming it."""
+    path = write(tmp_path, {"dataset": "star.npz", "mesh-type": "hilbert"})
+    with pytest.raises(SystemExit, match="mesh-type"):
+        cli.main(["disc", "--config", path])

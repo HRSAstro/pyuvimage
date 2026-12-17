@@ -539,6 +539,13 @@ def main(argv: list[str] | None = None) -> int:
         help="dataset directory or .npz (omit with --demo)",
     )
     p_disc.add_argument(
+        "--config", default=None, metavar="FILE",
+        help="read the options below from a JSON file, one key per flag "
+        "without the dashes (\"radius\": 0.035, \"n-rings\": 6); anything "
+        "also given on the command line wins, and the dataset may come from "
+        "the file. docs/disc-config-template.json carries every key",
+    )
+    p_disc.add_argument(
         "--demo", action="store_true",
         help="fit an R Dor-like mock (disc + two spots) instead of a dataset",
     )
@@ -622,13 +629,14 @@ def main(argv: list[str] | None = None) -> int:
     config_file = None
     for token in raw:  # the subcommand is the first token naming one
         if token in sub.choices:
+            config_parser = {"fit": p_fit, "disc": p_disc}.get(token)
             config_file = (
-                config_path_from(raw) if token == "fit" else None
+                config_path_from(raw) if config_parser is not None else None
             )
             break
     if config_file is not None:
         config_applied = apply_config(
-            p_fit, load_config(config_file), str(config_file)
+            config_parser, load_config(config_file), str(config_file)
         )
 
     args = parser.parse_args(argv)

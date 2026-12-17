@@ -1,0 +1,39 @@
+{
+  "_comment": "pyuvimage disc --config this.json: a uniform disc plus polar-grid surface-brightness perturbations (e.g. a resolved stellar photosphere such as R Dor). Keys are the flags without the dashes; anything also given on the command line wins. Keys starting with _ are ignored. Every key is shown at its default; delete the ones you do not need.",
+
+  "dataset": "path/to/my_dataset",
+  "_dataset": "a directory written by `pyuvimage import obs.ms ...`, or a casa_export .npz. Leave out and set \"demo\": true to fit the R Dor-like mock instead.",
+  "demo": false,
+  "out": "pyuvimage_disc_out",
+
+  "radius": null,
+  "_radius": "starting angular radius [arcsec]; null guesses it from the first null of |V|",
+  "flux": null,
+  "_flux": "starting total flux [Jy]; null takes it from the shortest baselines",
+  "centre": [0.0, 0.0],
+  "_centre": "starting disc centre as image-plane [x, y] arcsec from the phase centre (+x right = West, +y up = North), as for --point",
+
+  "n-rings": 6,
+  "_n-rings": "radial rings on the polar grid (3 with demo); cells are about R / n-rings on a side, so more rings resolve smaller spots but need more S/N",
+  "az-oversample": 1.0,
+  "_az-oversample": "azimuthal cells per ring relative to square cells",
+
+  "reg": "matern",
+  "_reg": "prior on the cells: matern, exponential (rougher, Matern nu = 0.5), gaussian (Matern x envelope on the disc) or constant",
+  "lambda": "evidence",
+  "_lambda": "prior strength: \"evidence\", \"chi2\" (fit to chi2-target), or a number",
+  "chi2-target": 1.0,
+  "scale": null,
+  "_scale": "Matern correlation length [arcsec]; null is one ring width",
+  "nu": 1.5,
+
+  "n-iter": 2,
+  "_n-iter": "alternations of the disc refit and the perturbation solve",
+  "no-refit-disc": false,
+  "_no-refit-disc": "true holds the first-pass disc",
+
+  "fov": null,
+  "_fov": "rendered field of view [arcsec]; null is 3 disc diameters",
+  "pixel-scale": null,
+  "_pixel-scale": "rendered pixel scale [arcsec]; null is R / n-rings / 8"
+}

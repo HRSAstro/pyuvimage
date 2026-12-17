@@ -113,7 +113,11 @@ pyuvimage fit --config params.json --fov 12 # the command line still wins
 ```
 
 [docs/fit-config-template.json](docs/fit-config-template.json) is a template
-with every key at its default.
+with every key at its default. The disc model (a uniform disc plus polar-grid
+surface-brightness perturbations, for resolved stars such as R Dor) reads one
+the same way, `pyuvimage disc --config disc.json`, starting from
+[docs/disc-config-template.json](docs/disc-config-template.json);
+`pyuvimage disc --demo` fits an R Dor-like mock.
 
 Full reference: [docs/parameters.md](docs/parameters.md).
 
